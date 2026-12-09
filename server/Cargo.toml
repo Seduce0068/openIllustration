@@ -17,9 +17,9 @@ path = "src/main.rs"
 
 [dependencies]
 common = { path = "../common" }
-anyhow = "1.0.95"
+anyhow = "1.0.105"
 thiserror = { workspace = true }
-async-trait = "0.1.86"
+async-trait = "0.1.92"
 axum = { version = "0.8", features = ["multipart"] }
 chrono = { workspace = true, features = ["clock", "serde"] }
 jsonwebtoken = { version = "12.0", features = ["rust_crypto"] }
