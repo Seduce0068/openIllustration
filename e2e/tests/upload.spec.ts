@@ -192,6 +192,11 @@ test.describe('Content Upload Flow', () => {
   test('R2: file-upload label is keyboard operable and price input has bounds', async ({ page }) => {
     await page.getByRole('link', { name: 'UPLOAD' }).click();
 
+    // R2-LANG: 英文プレースホルダのメタデータ入力には lang="en" が付与される（SEC-01/ID-06）。
+    await expect(page.locator('input#upload-title')).toHaveAttribute('lang', 'en');
+    await expect(page.locator('textarea#upload-description')).toHaveAttribute('lang', 'en');
+    await expect(page.locator('input#upload-tags')).toHaveAttribute('lang', 'en');
+
     const label = page.locator('label[for="file-upload"]');
     await expect(label).toBeVisible();
     await expect(label).toHaveAttribute('tabindex', '0');
