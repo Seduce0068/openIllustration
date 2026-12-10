@@ -2623,15 +2623,17 @@ async fn test_ipv4_mapped_peer_is_rejected() {
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
 }
 
-/// NET-02: 追記型 XFF（末尾が信頼プロキシ自身）では元のクライアントを採用する。
-/// 末尾のピアを採用する回帰では IPv6 ピアとして許可されてしまうため 403 で検証する。
+/// NET-02: 追記型 XFF では最左端ではなく最右端の非信頼 IP を採用する。
+/// 先頭の IPv6（クライアント偽装可能）を採用する回帰では IPv4 クライアントが
+/// 許可されてしまうため、先頭 IPv6・実クライアント IPv4・末尾ピアの順で
+/// 403 を検証する。
 #[tokio::test]
-async fn test_trusted_proxy_append_style_xff_uses_original_client() {
+async fn test_trusted_proxy_append_style_xff_uses_rightmost_untrusted_client() {
     let app = trusted_network_app();
     let mut req = Request::get("/no-such-path").body(Body::empty()).unwrap();
     req.headers_mut().insert(
         "x-forwarded-for",
-        format!("203.0.113.5, 2001:db8::1234, {RATE_LIMIT_PROXY}")
+        format!("2001:db8::1234, 203.0.113.5, {RATE_LIMIT_PROXY}")
             .parse::<HeaderValue>()
             .unwrap(),
     );
