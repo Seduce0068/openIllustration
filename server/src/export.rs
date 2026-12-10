@@ -141,7 +141,7 @@ pub struct ExportedVote {
     pub voted_at: Option<String>,
 }
 
-/// payment_orders 行のエクスポート表現。xprv / JWT 等の秘密情報は保持しない。
+/// payment_orders 行のエクスポート表現。決済鍵（xpub を含む設定値）/ JWT 等の秘密情報は保持しない。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExportedPaymentOrder {
     pub order_id: String,

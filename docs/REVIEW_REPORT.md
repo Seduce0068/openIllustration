@@ -553,7 +553,7 @@ APPROVE 後の追補（`evaluate_access` 分離、起動ログ改善、文書追
   検証インターフェース、状態遷移を実装。
 - API: `POST /payments/orders`、`GET /payments/orders/:id`、
   `POST /payments/orders/:id/bind`、`POST /payments/orders/:id/verify`。
-- `PAYMENT_RECEIVING_XPRV` による注文ごとのBIP44受取アドレス派生を追加。
+- `PAYMENT_RECEIVING_XPUB` による注文ごとのBIP44受取アドレス派生を追加。
 - テスト: 注文ライフサイクル、未対応チェーン、誤ウォレット署名、
   派生の決定性・一意性、注文ごとのアドレス差分。
 - 検証: `cargo test -p server --lib payment` 4件、

@@ -8,6 +8,9 @@ mod oidc;
 mod payments;
 mod verified_age;
 
+// 設定診断 CLI（bin/doctor.rs）が決済 xpub の起動時検証を単一情報源で参照するための再エクスポート。
+pub use payments::receiving_xpub_startup_error;
+
 // 設定診断 CLI（bin/doctor.rs）と時刻検証で同じ定数・判定を参照するための再エクスポート。
 pub use oidc::{
     CLOCK_SKEW_MAX_SECS, CLOCK_SKEW_MIN_SECS, DEFAULT_CLOCK_SKEW_SECS, MAX_AUTH_AGE_MAX_SECS,
@@ -185,8 +188,9 @@ pub struct AppState {
     pub ipfs_max_attempts: usize,
     /// JPYC 注文の受取アドレス。未設定時は注文作成を 501 で拒否する。
     pub payment_receiving_address: Option<String>,
-    /// BIP44 派生用の xprv。設定時は注文ごとの受取アドレスを派生する。
-    pub payment_receiving_xprv: Option<String>,
+    /// BIP44 派生用のアカウント階層 xpub。設定時は注文ごとの受取アドレスを派生する。
+    /// 秘密拡張鍵（xprv）は保持しない（xpub のみを受け付け、xprv は起動時に拒否する）。
+    pub payment_receiving_xpub: Option<String>,
     /// チェーン上の送金を検証する境界。未設定時は検証 API を 501 で拒否する。
     pub payment_verifier: Option<Arc<dyn payments::PaymentVerifier>>,
     /// OIDC/JPKI 認証の設定。未設定時は OIDC エンドポイントを 501 で拒否する。
@@ -2032,6 +2036,17 @@ pub async fn run() -> anyhow::Result<()> {
         allow_mock_auth,
         allowed_origins_env.clone(),
     ));
+    // 決済 HD 派生は xpub のみを受け付ける。旧 PAYMENT_RECEIVING_XPRV の設定や
+    // PAYMENT_RECEIVING_XPUB への xprv 注入は、mock の有無にかかわらず起動拒否する
+    // （API サーバプロセスが秘密拡張鍵を保持しないための fail-closed）。
+    // 同じ EnvValue を後段の解決でも再利用し、環境変数の再読はしない。
+    let payment_xpub_env = common::env::read_env("PAYMENT_RECEIVING_XPUB");
+    let payment_xprv_env = common::env::read_env("PAYMENT_RECEIVING_XPRV");
+    if let Some(message) =
+        payments::receiving_xpub_startup_error(&payment_xpub_env, &payment_xprv_env)
+    {
+        config_errors.push(message);
+    }
     // ALLOW_MOCK_AUTH=1 と本番相当設定の併用は doctor の
     // mock_auth_with_production_config と同じ共有ヘルパで起動拒否する。
     // モック経由で任意 user_hash の JWT が発行される状態をここで防ぐ（値は非エコー）。
@@ -2170,7 +2185,8 @@ pub async fn run() -> anyhow::Result<()> {
     let ipfs_timeout_env = common::env::read_env("IPFS_TIMEOUT_SECS");
     let ipfs_attempts_env = common::env::read_env("IPFS_MAX_ATTEMPTS");
     let payment_address_env = common::env::read_env("PAYMENT_RECEIVING_ADDRESS");
-    let payment_xprv_env = common::env::read_env("PAYMENT_RECEIVING_XPRV");
+    // PAYMENT_RECEIVING_XPUB / 旧 PAYMENT_RECEIVING_XPRV は設定フェーズ（DB 接触前）で
+    // 読み済みのため、ここでは再読しない。
 
     // IPFS の非 UTF-8 は固定文言の警告のうえ未設定として扱う（fail-closed）。
     let (gateways_value, warning) = env_value_for_use("IPFS_GATEWAYS", &ipfs_gateways_env);
@@ -2228,16 +2244,20 @@ pub async fn run() -> anyhow::Result<()> {
         tracing::info!("OIDC is not configured; JPKI OIDC endpoints are disabled");
     }
 
-    let (payment_xprv, warning) = env_value_for_use("PAYMENT_RECEIVING_XPRV", &payment_xprv_env);
+    // xpub の検証は設定フェーズの receiving_xpub_startup_error で確定済みであり、
+    // ここでの再検証は AppState へ秘密鍵を含めないための二段目の防御である。
+    let (payment_xpub, warning) = env_value_for_use("PAYMENT_RECEIVING_XPUB", &payment_xpub_env);
     if let Some(warning) = warning {
         warn!("{warning}");
     }
-    let payment_receiving_xprv = payment_xprv
-        .filter(|xprv| {
-            if payments::derive_receiving_address(xprv, 0).is_ok() {
+    let payment_receiving_xpub = payment_xpub
+        .map(str::trim)
+        .filter(|xpub| !xpub.is_empty())
+        .filter(|xpub| {
+            if payments::derive_receiving_address(xpub, 0).is_ok() {
                 true
             } else {
-                warn!("PAYMENT_RECEIVING_XPRV is invalid; HD derivation is disabled");
+                warn!("PAYMENT_RECEIVING_XPUB is invalid; HD derivation is disabled");
                 false
             }
         })
@@ -2367,7 +2387,7 @@ pub async fn run() -> anyhow::Result<()> {
         ipfs_timeout,
         ipfs_max_attempts,
         payment_receiving_address,
-        payment_receiving_xprv,
+        payment_receiving_xpub,
         payment_verifier: None,
         oidc,
         revoked_sessions,

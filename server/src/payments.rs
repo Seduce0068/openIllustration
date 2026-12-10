@@ -226,22 +226,101 @@ pub fn jpy_to_wei(amount_jpy: AmountJpy) -> Result<String, AppError> {
     Ok(wei.to_string())
 }
 
-/// xprv から注文用の受取アドレスを BIP44 パスで派生する。
-pub fn derive_receiving_address(xprv: &str, index: u32) -> Result<String, AppError> {
+/// 旧変数 `PAYMENT_RECEIVING_XPRV` が設定されていた場合の起動拒否文言（値は含めない）。
+pub const RECEIVING_XPUB_LEGACY_XPRV_ERROR: &str = "PAYMENT_RECEIVING_XPRV is set; the API server must not hold an xprv — set PAYMENT_RECEIVING_XPUB to an account-level xpub instead (fail-closed)";
+/// `PAYMENT_RECEIVING_XPUB` に xprv が渡された場合の起動拒否文言（値は含めない）。
+pub const RECEIVING_XPUB_CONTAINS_XPRV_ERROR: &str = "PAYMENT_RECEIVING_XPUB contains an xprv; the API server must not hold secret extended keys — set PAYMENT_RECEIVING_XPUB to an account-level xpub instead (fail-closed)";
+/// `PAYMENT_RECEIVING_XPUB` が不正な場合の起動拒否文言（値は含めない）。
+pub const RECEIVING_XPUB_INVALID_ERROR: &str =
+    "PAYMENT_RECEIVING_XPUB is invalid; HD derivation requires an account-level xpub (fail-closed)";
+
+/// 拡張秘密鍵（xprv / tprv / zprv 等）かを判定する。接頭辞ではなく
+/// バージョン付き base58 として解釈できること自体を判定基準にする。
+fn is_extended_private_key(value: &str) -> bool {
     use coins_bip32::xkeys::XPriv;
 
-    let root: XPriv = xprv
+    XPriv::from_base58(value.trim()).is_ok()
+}
+
+/// アカウント階層の xpub から注文用の受取アドレスを BIP44 パスで派生する。
+///
+/// 受け付ける xpub は次階層のいずれか（depth は xpub 自身が保持する）:
+/// - `m/44'/60'/0'`（depth 3）: 非 hardened の `0/{index}` を導く。
+/// - `m/44'/60'/0'/0`（depth 4）: 非 hardened の `{index}` を導く。
+///
+/// いずれも最終パスは `m/44'/60'/0'/0/{index}` となり、移行前の xprv 導出と
+/// 同一の Ethereum アドレスを返す。秘密拡張鍵（xprv）は受け付けず、
+/// 上記以外の depth も拒否する（fail-closed）。入力値はエラー文言へ含めない。
+pub fn derive_receiving_address(xpub: &str, index: u32) -> Result<String, AppError> {
+    use coins_bip32::xkeys::{Parent, XPub};
+
+    let xpub = xpub.trim();
+    if is_extended_private_key(xpub) {
+        return Err(AppError::Internal(
+            "invalid receiving xpub: xprv is not accepted; the API server must not hold secret extended keys"
+                .to_string(),
+        ));
+    }
+    if index >= (1u32 << 31) {
+        return Err(AppError::Internal(format!(
+            "derivation index {index} exceeds the supported maximum {}",
+            (1u64 << 31) - 1
+        )));
+    }
+    let root: XPub = xpub
         .parse()
-        .map_err(|e| AppError::Internal(format!("invalid receiving xprv: {e}")))?;
-    let path = format!("m/44'/60'/0'/0/{index}");
+        .map_err(|e| AppError::Internal(format!("invalid receiving xpub: {e}")))?;
+    let info: &coins_bip32::prelude::XKeyInfo = root.as_ref();
+    let path = match info.depth {
+        3 => format!("0/{index}"),
+        4 => format!("{index}"),
+        depth => {
+            return Err(AppError::Internal(format!(
+                "receiving xpub depth {depth} is not supported; expected account depth 3 (m/44'/60'/0') or 4 (m/44'/60'/0'/0)"
+            )));
+        }
+    };
     let child = root
         .derive_path(path.as_str())
         .map_err(|e| AppError::Internal(format!("receiving address derivation failed: {e}")))?;
-    let signing_key: &coins_bip32::prelude::SigningKey = child.as_ref();
-    let secret = signing_key.to_bytes();
-    let key = k256::ecdsa::SigningKey::from_slice(&secret[..])
-        .map_err(|e| AppError::Internal(format!("derived key is invalid: {e}")))?;
-    Ok(address_from_verifying_key(key.verifying_key()))
+    let verifying_key: &VerifyingKey = child.as_ref();
+    Ok(address_from_verifying_key(verifying_key))
+}
+
+/// 起動時に決済用 HD 派生設定を検証し、問題があれば固定文言の起動拒否理由を返す。
+///
+/// - 旧変数 `PAYMENT_RECEIVING_XPRV` に値（非 UTF-8 を含む）があれば常時拒否する。
+/// - `PAYMENT_RECEIVING_XPUB` に xprv が渡された場合も拒否する。
+/// - `PAYMENT_RECEIVING_XPUB` が設定済みで不正な場合（非 UTF-8 を含む）も拒否する。
+/// - 空文字・空白のみは未設定として扱う。固定文言のみ返し、値は含めない。
+pub fn receiving_xpub_startup_error(
+    xpub_env: &common::env::EnvValue,
+    legacy_xprv_env: &common::env::EnvValue,
+) -> Option<&'static str> {
+    let legacy_present = match legacy_xprv_env {
+        common::env::EnvValue::Utf8(value) => !value.trim().is_empty(),
+        common::env::EnvValue::NonUtf8 => true,
+        common::env::EnvValue::Missing => false,
+    };
+    if legacy_present {
+        return Some(RECEIVING_XPUB_LEGACY_XPRV_ERROR);
+    }
+    match xpub_env {
+        common::env::EnvValue::Missing => None,
+        common::env::EnvValue::NonUtf8 => Some(RECEIVING_XPUB_INVALID_ERROR),
+        common::env::EnvValue::Utf8(value) => {
+            let value = value.trim();
+            if value.is_empty() {
+                None
+            } else if is_extended_private_key(value) {
+                Some(RECEIVING_XPUB_CONTAINS_XPRV_ERROR)
+            } else if derive_receiving_address(value, 0).is_err() {
+                Some(RECEIVING_XPUB_INVALID_ERROR)
+            } else {
+                None
+            }
+        }
+    }
 }
 
 /// EIP-191 `personal_sign` の署名から Ethereum アドレスを復元する。
@@ -482,7 +561,7 @@ pub async fn create_order(
     let expires_at = (Utc::now() + Duration::minutes(ORDER_TTL_MINUTES)).to_rfc3339();
     let wallet_address = normalize_address(&payload.wallet_address);
 
-    if let Some(xprv) = &state.payment_receiving_xprv {
+    if let Some(xpub) = &state.payment_receiving_xpub {
         // 採番・アドレス派生・INSERT を 1 つの書き込みトランザクションで行う。
         // ライトロックが同一プロセスの並行注文を直列化し、UNIQUE(derivation_index) が
         // それをすり抜けた場合の受取アドレス再利用も拒否する。
@@ -501,7 +580,7 @@ pub async fn create_order(
                 None => 0,
             }
         };
-        let recipient_address = derive_receiving_address(xprv, derivation_index_to_u32(index)?)?;
+        let recipient_address = derive_receiving_address(xpub, derivation_index_to_u32(index)?)?;
         insert_payment_order(
             &tx,
             &order_id,
@@ -965,5 +1044,155 @@ mod unique_violation_tests {
 
         let other = libsql::Error::RemoteSqliteFailure(19, 5, "database is locked".to_string());
         assert!(!is_unique_constraint_violation(&other));
+    }
+}
+
+#[cfg(test)]
+mod receiving_address_tests {
+    use super::{
+        RECEIVING_XPUB_CONTAINS_XPRV_ERROR, RECEIVING_XPUB_INVALID_ERROR,
+        RECEIVING_XPUB_LEGACY_XPRV_ERROR, derive_receiving_address, receiving_xpub_startup_error,
+    };
+    use coins_bip32::xkeys::XPriv;
+
+    // 公開テストベクタのみを使う（実在の秘密鍵はテストに持ち込まない）。
+    // BIP39 の公開テスト用ニーモニック "abandon abandon ... about"（空パスフレーズ）は
+    // 広く公開されたテスト値であり、ここから導くシード・鍵・アドレスもすべて公開情報である。
+    const ABANDON_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    // 上記ニーモニック（空パスフレーズ）の公開シード値（BIP39 テストベクタ）。
+    const ABANDON_SEED_HEX: &str = "5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4";
+
+    fn hmac_sha512(key: &[u8], message: &[u8]) -> [u8; 64] {
+        use sha2::{Digest, Sha512};
+
+        let mut key_block = [0u8; 128];
+        if key.len() > 128 {
+            let hashed = Sha512::digest(key);
+            key_block[..64].copy_from_slice(&hashed);
+        } else {
+            key_block[..key.len()].copy_from_slice(key);
+        }
+        let mut inner_pad = [0u8; 128];
+        let mut outer_pad = [0u8; 128];
+        for (index, block_byte) in key_block.iter().enumerate() {
+            inner_pad[index] = block_byte ^ 0x36;
+            outer_pad[index] = block_byte ^ 0x5c;
+        }
+        let mut inner = Sha512::new();
+        inner.update(inner_pad);
+        inner.update(message);
+        let inner_hash = inner.finalize();
+        let mut outer = Sha512::new();
+        outer.update(outer_pad);
+        outer.update(inner_hash);
+        outer.finalize().into()
+    }
+
+    // BIP39 シード導出（PBKDF2-HMAC-SHA512・2048 回・公開仕様）をテスト専用に再現する。
+    // 64 バイト出力は単一ブロックで完結するため、ブロック番号 1 の適用のみで足りる。
+    fn abandon_seed() -> [u8; 64] {
+        let mut message = b"mnemonic".to_vec();
+        message.extend_from_slice(&1u32.to_be_bytes());
+        let mut block = hmac_sha512(ABANDON_MNEMONIC.as_bytes(), &message);
+        let mut seed = block;
+        for _ in 1..2048 {
+            block = hmac_sha512(ABANDON_MNEMONIC.as_bytes(), &block);
+            for (seed_byte, block_byte) in seed.iter_mut().zip(block.iter()) {
+                *seed_byte ^= *block_byte;
+            }
+        }
+        seed
+    }
+
+    fn abandon_root() -> XPriv {
+        // 公開テストベクタのシードから作るルート鍵であり、実在の秘密鍵ではない。
+        XPriv::root_from_seed(&abandon_seed(), None).expect("public test vector seed is valid")
+    }
+
+    // 移行前の導出方式（xprv から完全パスを派生）をテスト参照として再現する。
+    fn address_from_xpriv(root: &XPriv, path: &str) -> String {
+        let child = root.derive_path(path).expect("xpriv derivation succeeds");
+        let signing_key: &coins_bip32::prelude::SigningKey = child.as_ref();
+        let secret = signing_key.to_bytes();
+        let key =
+            k256::ecdsa::SigningKey::from_slice(&secret[..]).expect("derived test key is valid");
+        super::address_from_verifying_key(key.verifying_key())
+    }
+
+    fn xpub_at(root: &XPriv, path: &str) -> String {
+        root.derive_path(path)
+            .expect("account xpriv derivation succeeds")
+            .verify_key()
+            .to_base58()
+    }
+
+    /// BIP44 テストベクタで、xprv 由来と xpub 由来（depth 3 / depth 4 の両方）が
+    /// 同一の Ethereum アドレスを導出することを検証する。
+    #[test]
+    fn test_xpub_derivation_matches_xpriv_bip44_abandon_vector() {
+        assert_eq!(hex::encode(abandon_seed()), ABANDON_SEED_HEX);
+        let root = abandon_root();
+        let account_xpub = xpub_at(&root, "m/44'/60'/0'");
+        let change_xpub = xpub_at(&root, "m/44'/60'/0'/0");
+        for index in [0u32, 1, 2] {
+            let expected = address_from_xpriv(&root, &format!("m/44'/60'/0'/0/{index}"));
+            assert_eq!(
+                derive_receiving_address(&account_xpub, index).unwrap(),
+                expected,
+                "depth 3 xpub must match xpriv derivation at index {index}"
+            );
+            assert_eq!(
+                derive_receiving_address(&change_xpub, index).unwrap(),
+                expected,
+                "depth 4 xpub must match xpriv derivation at index {index}"
+            );
+        }
+        // 公開テストベクタの既知アドレス（abandon ニーモニックの m/44'/60'/0'/0/0）。
+        assert_eq!(
+            derive_receiving_address(&change_xpub, 0).unwrap(),
+            "0x9858effd232b4033e47d90003d41ec34ecaeda94"
+        );
+
+        // xprv とマスター xpub（depth 0）は受け付けない。
+        let xprv = root.to_base58();
+        assert!(derive_receiving_address(&xprv, 0).is_err());
+        let master_xpub = root.verify_key().to_base58();
+        assert!(derive_receiving_address(&master_xpub, 0).is_err());
+        assert!(derive_receiving_address("not-an-xpub", 0).is_err());
+    }
+
+    /// 起動時 fail-closed: xprv が渡されたら起動拒否理由を返し、正常な xpub は通す。
+    #[test]
+    fn test_receiving_xpub_startup_error_rejects_xprv() {
+        use common::env::EnvValue;
+
+        let root = abandon_root();
+        let valid_xpub = EnvValue::Utf8(xpub_at(&root, "m/44'/60'/0'/0"));
+        let xprv = EnvValue::Utf8(root.to_base58().to_string());
+        let missing = EnvValue::Missing;
+
+        assert!(receiving_xpub_startup_error(&missing, &missing).is_none());
+        assert!(receiving_xpub_startup_error(&valid_xpub, &missing).is_none());
+        assert!(receiving_xpub_startup_error(&EnvValue::Utf8(String::new()), &missing).is_none());
+        assert_eq!(
+            receiving_xpub_startup_error(&xprv, &missing),
+            Some(RECEIVING_XPUB_CONTAINS_XPRV_ERROR)
+        );
+        assert_eq!(
+            receiving_xpub_startup_error(&missing, &xprv),
+            Some(RECEIVING_XPUB_LEGACY_XPRV_ERROR)
+        );
+        assert_eq!(
+            receiving_xpub_startup_error(&missing, &EnvValue::NonUtf8),
+            Some(RECEIVING_XPUB_LEGACY_XPRV_ERROR)
+        );
+        assert_eq!(
+            receiving_xpub_startup_error(&EnvValue::Utf8("not-an-xpub".to_string()), &missing),
+            Some(RECEIVING_XPUB_INVALID_ERROR)
+        );
+        assert_eq!(
+            receiving_xpub_startup_error(&EnvValue::NonUtf8, &missing),
+            Some(RECEIVING_XPUB_INVALID_ERROR)
+        );
     }
 }
