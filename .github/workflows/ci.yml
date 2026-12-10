@@ -141,7 +141,18 @@ jobs:
         betterleaks --version
         case "${{ github.event_name }}" in
           pull_request)
-            scan_range="${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
+            # shallow checkout では base/head の SHA がローカルに無く、
+            # `fatal: Invalid revision range` で走査自体が失敗する（CI で実証）。
+            # push 側と同じく、解決できない場合は全履歴走査へフォールバックする。
+            pr_base="${{ github.event.pull_request.base.sha }}"
+            pr_head="${{ github.event.pull_request.head.sha }}"
+            if [[ -z "$pr_base" || "$pr_base" =~ ^0{40}$ ]] ||
+               ! git cat-file -e "${pr_base}^{commit}" 2>/dev/null ||
+               ! git cat-file -e "${pr_head}^{commit}" 2>/dev/null; then
+              scan_range=""
+            else
+              scan_range="${pr_base}..${pr_head}"
+            fi
             ;;
           push)
             # all-zero（新規ブランチ/force push）に加え、shallow checkout で before が
