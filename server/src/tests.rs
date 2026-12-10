@@ -19882,6 +19882,266 @@ async fn me_export_waits_for_concurrent_write_transaction() {
     writer.await.unwrap();
 }
 
+/// ローカルファイル DB へ WAL + busy_timeout を明示設定すると
+/// `PRAGMA journal_mode` が `wal` になり、停止時チェックポイントが成功する。
+#[tokio::test]
+async fn enable_wal_and_busy_timeout_enables_wal_on_file_db() {
+    static DB_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let path = TempDbPath(std::env::temp_dir().join(format!(
+        "oi-wal-mode-{}-{}.db",
+        std::process::id(),
+        DB_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )));
+    let _ = std::fs::remove_file(&path.0);
+    let path_str = path.0.to_string_lossy().into_owned();
+
+    let db = Builder::new_local(&path_str)
+        .build()
+        .await
+        .unwrap()
+        .connect()
+        .unwrap();
+    crate::enable_wal_and_busy_timeout(&db).await.unwrap();
+
+    let mut rows = db.query("PRAGMA journal_mode", ()).await.unwrap();
+    let mode: String = rows.next().await.unwrap().unwrap().get(0).unwrap();
+    assert_eq!(mode, "wal", "local file DB must be in WAL mode");
+    drop(rows);
+
+    crate::checkpoint_wal(&db).await.unwrap();
+}
+
+/// WAL + 読取プール分離により、書き込みトランザクションが未コミットのまま
+/// 保持されている間でも `/me/export`・`/mod/stats/public`・`GET /content/{cid}`
+/// が write_lock を待たず（＝ブロックせず）、未コミット行を見ずに
+/// コミット済みスナップショットを返すことを検証する。
+///
+/// mutation: `me_export` / `public_mod_stats` を `begin_write_tx` へ戻すと
+/// 書き込み側が解放されるまでタイムアウトで失敗し、読取を書き込み接続の
+/// autocommit SELECT へ戻すと未コミット行（ダーティリード）または
+/// `SQLITE_BUSY` 系の失敗として検出される。
+#[tokio::test]
+async fn wal_read_endpoints_progress_during_uncommitted_write_tx() {
+    static DB_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let path = TempDbPath(std::env::temp_dir().join(format!(
+        "oi-wal-concurrent-{}-{}.db",
+        std::process::id(),
+        DB_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )));
+    let _ = std::fs::remove_file(&path.0);
+    let path_str = path.0.to_string_lossy().into_owned();
+
+    // 本番 run() と同じ分離形態: 同一 Database から書き込み 1 本 + 読取 2 本を開き、
+    // 全接続へ WAL + busy_timeout を明示設定する。
+    let database = Builder::new_local(&path_str).build().await.unwrap();
+    let write_connection = database.connect().unwrap();
+    crate::enable_wal_and_busy_timeout(&write_connection)
+        .await
+        .unwrap();
+    let mut read_connections = Vec::new();
+    for _ in 0..2 {
+        let read_connection = database.connect().unwrap();
+        crate::enable_wal_and_busy_timeout(&read_connection)
+            .await
+            .unwrap();
+        read_connections.push(Arc::new(read_connection));
+    }
+    let db = Arc::new(write_connection);
+    init_schema(&db).await;
+
+    let cid_committed = "QmYwAPJzv5CZsnAzt8auVZRn6PqfrJxkNyUdxuWz5A111n";
+    let cid_uncommitted = "QmYwAPJzv5CZsnAzt8auVZRn6PqfrJxkNyUdxuWz5A1112";
+    let body = b"wal concurrent body".to_vec();
+    let checksum = sha256_hex(&body);
+    let gateway = MockGateway::start(MockResponse {
+        status: StatusCode::OK,
+        body: body.clone(),
+        delay: Duration::ZERO,
+        expected_cid: Some(cid_committed.to_string()),
+        inflated_content_length: None,
+    })
+    .await;
+
+    db.execute(
+        "INSERT INTO users (user_hash, public_key_der, is_banned) VALUES ('alice', X'0102', 0)",
+        (),
+    )
+    .await
+    .unwrap();
+    db.execute(
+        "INSERT INTO contents (cid, type, owner_hash, checksum, status, title) \
+         VALUES (?, 'Illustration', 'alice', ?, 'Approved', 'committed-title')",
+        [cid_committed.to_string(), checksum.clone()],
+    )
+    .await
+    .unwrap();
+    db.execute(
+        "INSERT INTO content_audit_log (log_id, cid, old_status, new_status, changed_by, reason, entry_hash) \
+         VALUES (1, ?, NULL, 'Reported', 'alice', 'committed report', 'hash-1')",
+        [cid_committed.to_string()],
+    )
+    .await
+    .unwrap();
+
+    let shared_state = Arc::new(AppState {
+        db: Arc::clone(&db),
+        read_db: crate::ReadDbPool::separate(read_connections),
+        http_client: test_http_client(),
+        jwt_keys: test_jwt_keys(),
+        allow_mock_auth: true,
+        ipfs_gateways: vec![gateway.template.clone()],
+        ipfs_timeout: Duration::from_secs(5),
+        ipfs_max_attempts: 1,
+        payment_receiving_address: None,
+        payment_receiving_xprv: None,
+        payment_verifier: None,
+        oidc: None,
+        revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+        revoked_subs_before: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+        age_policy: common::age::AgePolicy::default(),
+        moderation_operators: Arc::new(std::collections::HashSet::new()),
+        shutting_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        metrics: Arc::new(crate::Metrics::default()),
+        expose_internal_errors: false,
+        rate_limit: None,
+        pinata_jwt: None,
+        allowed_origins: vec![],
+    });
+    let app = build_router(shared_state);
+
+    // 書き込み側: 本番と同じ begin_write_tx で BEGIN し、未コミット行を投入して保持する。
+    let (write_started_tx, write_started_rx) = tokio::sync::oneshot::channel::<()>();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    let writer_db = Arc::clone(&db);
+    let writer = tokio::spawn(async move {
+        let (write_guard, tx) = crate::begin_write_tx(&writer_db).await.unwrap();
+        tx.execute(
+            "INSERT INTO contents (cid, type, owner_hash, checksum, status, title) \
+             VALUES (?, 'Illustration', 'alice', 'uncommitted-checksum', 'Approved', 'uncommitted-title')",
+            [cid_uncommitted.to_string()],
+        )
+        .await
+        .unwrap();
+        tx.execute(
+            "UPDATE contents SET status = 'Reported' WHERE cid = ?",
+            [cid_committed.to_string()],
+        )
+        .await
+        .unwrap();
+        tx.execute(
+            "INSERT INTO content_audit_log (log_id, cid, old_status, new_status, changed_by, reason, entry_hash) \
+             VALUES (99, ?, 'Approved', 'Reported', 'alice', 'uncommitted report', 'hash-99')",
+            [cid_committed.to_string()],
+        )
+        .await
+        .unwrap();
+        write_started_tx.send(()).unwrap();
+        release_rx.await.unwrap();
+        tx.commit().await.unwrap();
+        drop(write_guard);
+    });
+    write_started_rx.await.unwrap();
+
+    // /me/export: ブロックせず 200、未コミット行は見えず、status はコミット済みの Approved。
+    let export_response = tokio::time::timeout(
+        Duration::from_secs(5),
+        me_export_request(&app, Some("alice")),
+    )
+    .await
+    .expect("me_export must not block on the write transaction in WAL mode");
+    assert_eq!(export_response.status(), StatusCode::OK);
+    let bytes = to_bytes(export_response.into_body(), 10 * 1024 * 1024)
+        .await
+        .unwrap();
+    let export: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let contents = export["contents"].as_array().unwrap();
+    assert_eq!(
+        contents.len(),
+        1,
+        "uncommitted content must not be exported"
+    );
+    assert_eq!(contents[0]["cid"], cid_committed);
+    assert_eq!(
+        contents[0]["status"], "Approved",
+        "uncommitted status update must not be visible"
+    );
+    assert!(!export.to_string().contains("uncommitted-title"));
+
+    // /mod/stats/public: ブロックせず 200、集計はコミット済み 1 件のまま（ダーティ集計なし）。
+    let stats_response = tokio::time::timeout(
+        Duration::from_secs(5),
+        send_public_mod_stats_request(&app, Some("alice")),
+    )
+    .await
+    .expect("public_mod_stats must not block on the write transaction in WAL mode");
+    assert_eq!(stats_response.status(), StatusCode::OK);
+    let bytes = to_bytes(stats_response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let parsed: PublicModStatsResponse = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        parsed.totals.reports, 1,
+        "uncommitted audit row must not be counted"
+    );
+
+    // GET /content/{cid}: ブロックせず 200、未コミットな Reported 更新は見えない。
+    let token = generate_token(TEST_JWT_SECRET, "alice").await;
+    let content_response = tokio::time::timeout(
+        Duration::from_secs(5),
+        app.clone().oneshot(with_peer(
+            Request::get(format!("/content/{cid_committed}"))
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+            test_ipv6_peer(),
+        )),
+    )
+    .await
+    .expect("get_content must not block on the write transaction in WAL mode")
+    .unwrap();
+    assert_eq!(content_response.status(), StatusCode::OK);
+    let bytes = to_bytes(content_response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(&bytes[..], &body[..]);
+
+    // 書き込みを確定すると、次回エクスポートには未コミット行が含まれる。
+    release_tx.send(()).unwrap();
+    writer.await.unwrap();
+    let committed = me_export_body(&app, "alice").await;
+    let contents = committed["contents"].as_array().unwrap();
+    assert_eq!(contents.len(), 2, "committed content must be exported");
+    assert!(
+        contents.iter().any(|row| row["cid"] == cid_uncommitted),
+        "committed cid must appear after commit: {contents:?}"
+    );
+}
+
+/// `/me/export`: 1 テーブルが上限を超えたら部分データを返さず 413 を返す。
+#[tokio::test]
+async fn me_export_rejects_rows_exceeding_per_table_limit() {
+    let (app, db) = setup_app_with_db().await;
+    // 上限 + 1 行を一括投入する（上限ちょうどの行では超過にならない契約）。
+    // favorites は (user_hash, cid) UNIQUE のため、主キーで一意な transactions を使う。
+    db.execute(
+        "INSERT INTO transactions (tx_id, cid, sender_hash, receiver_hash, amount, tx_hash) \
+         WITH RECURSIVE seq(n) AS (\
+             SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n <= ?\
+         ) \
+         SELECT n, 'QmYwAPJzv5CZsnAzt8auVZRn6PqfrJxkNyUdxuWz5A111g', 'test_user', NULL, 1, 'bulk-' || n FROM seq",
+        [crate::export::MAX_EXPORT_ROWS_PER_TABLE],
+    )
+    .await
+    .unwrap();
+
+    let response = me_export_request(&app, Some("test_user")).await;
+    assert_eq!(
+        response.status(),
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "export over the per-table limit must be rejected with 413, not truncated"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // R5-04: GET /mod/reports（通報理由の要約化）
 // ---------------------------------------------------------------------------
