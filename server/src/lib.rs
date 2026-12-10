@@ -278,7 +278,12 @@ pub struct RateLimitState {
         governor::state::keyed::DefaultKeyedStateStore<String>,
         governor::clock::DefaultClock,
     >,
-    pub concurrency: Arc<tokio::sync::Semaphore>,
+    /// 一般 API 系の同時実行セマフォ（`MAX_CONCURRENT_REQUESTS`）。
+    pub api_concurrency: Arc<tokio::sync::Semaphore>,
+    /// IPFS 等の外部取得系専用セマフォ（`MAX_CONCURRENT_EXTERNAL_REQUESTS`）。
+    /// 外部取得はタイムアウト再試行で長時間 permit を保持し得るため、
+    /// 一般 API のセマフォと分離して飢餓を防ぐ。
+    pub external_fetch_concurrency: Arc<tokio::sync::Semaphore>,
     /// `limiter` が保持できるキーの上限（[`MAX_RATE_LIMIT_KEYS`]）。
     pub max_keys: usize,
 }
@@ -290,11 +295,15 @@ impl RateLimitState {
             governor::state::keyed::DefaultKeyedStateStore<String>,
             governor::clock::DefaultClock,
         >,
-        concurrency_permits: usize,
+        api_concurrency_permits: usize,
+        external_fetch_concurrency_permits: usize,
     ) -> Self {
         Self {
             limiter,
-            concurrency: Arc::new(tokio::sync::Semaphore::new(concurrency_permits)),
+            api_concurrency: Arc::new(tokio::sync::Semaphore::new(api_concurrency_permits)),
+            external_fetch_concurrency: Arc::new(tokio::sync::Semaphore::new(
+                external_fetch_concurrency_permits,
+            )),
             max_keys: MAX_RATE_LIMIT_KEYS,
         }
     }
@@ -324,7 +333,9 @@ pub fn rate_limit_per_min(env_value: Option<&str>) -> u32 {
         .unwrap_or(DEFAULT)
 }
 
-/// `MAX_CONCURRENT_REQUESTS` を解析する。未設定・不正値・範囲外は既定の 16。
+/// `MAX_CONCURRENT_REQUESTS`（および外部取得系の
+/// `MAX_CONCURRENT_EXTERNAL_REQUESTS`）を解析する。
+/// 未設定・不正値・範囲外は既定の 16。
 pub fn max_concurrent_requests(env_value: Option<&str>) -> usize {
     const DEFAULT: usize = 16;
     let (min, max) = MAX_CONCURRENT_REQUESTS_BOUNDS;
@@ -473,6 +484,39 @@ fn rate_limit_key_cap_exceeded(limit: &RateLimitState, metrics: &Metrics) -> boo
     limit.limiter.len() >= limit.max_keys
 }
 
+/// 外部取得系（IPFS ゲートウェイ取得・Pinata ピン留め）を伴うリクエストか。
+///
+/// - `GET|HEAD /content/{cid}`: `get_content` が IPFS ゲートウェイを
+///   順に試行する（長時間 permit を保持し得る）。
+/// - `POST /content/upload`: `upload_content` が Pinata へピンを作る。
+///
+/// `/content/{cid}/audit|favorite|support` と一覧 `GET /content` は
+/// DB のみの処理のため一般 API 系に分類する。
+fn is_external_fetch_request(method: &axum::http::Method, path: &str) -> bool {
+    use axum::http::Method;
+    if path == "/content/upload" {
+        return *method == Method::POST;
+    }
+    if *method != Method::GET && *method != Method::HEAD {
+        return false;
+    }
+    let mut segments = path.trim_start_matches('/').split('/');
+    matches!((segments.next(), segments.next(), segments.next()), (Some("content"), Some(cid), None) if !cid.is_empty())
+}
+
+/// リクエスト種別に応じた同時実行セマフォを選ぶ。
+fn concurrency_semaphore<'a>(
+    limit: &'a RateLimitState,
+    method: &axum::http::Method,
+    path: &str,
+) -> &'a Arc<tokio::sync::Semaphore> {
+    if is_external_fetch_request(method, path) {
+        &limit.external_fetch_concurrency
+    } else {
+        &limit.api_concurrency
+    }
+}
+
 /// IP 単位のレート制限と同時実行上限を適用するミドルウェア。
 /// 監視用の /health, /ready, /metrics は除外する。
 async fn rate_limit_middleware(
@@ -510,7 +554,8 @@ async fn rate_limit_middleware(
         )
             .into_response();
     }
-    let Ok(permit) = limit.concurrency.clone().try_acquire_owned() else {
+    let semaphore = concurrency_semaphore(limit, request.method(), path).clone();
+    let Ok(permit) = semaphore.try_acquire_owned() else {
         return (
             StatusCode::TOO_MANY_REQUESTS,
             Json(json!({ "error": "too many concurrent requests" })),
@@ -2397,6 +2442,16 @@ pub async fn run() -> anyhow::Result<()> {
         if let Some(warning) = concurrency_warning {
             warn!("{warning}");
         }
+        let external_concurrency_env = common::env::read_env("MAX_CONCURRENT_EXTERNAL_REQUESTS");
+        let (external_concurrency_input, external_concurrency_warning) = numeric_env_value_in_range(
+            "MAX_CONCURRENT_EXTERNAL_REQUESTS",
+            &external_concurrency_env,
+            MAX_CONCURRENT_REQUESTS_BOUNDS.0,
+            MAX_CONCURRENT_REQUESTS_BOUNDS.1,
+        );
+        if let Some(warning) = external_concurrency_warning {
+            warn!("{warning}");
+        }
         let per_min = rate_limit_per_min(rate_limit_input);
         let quota = governor::Quota::per_minute(
             NonZeroU32::new(per_min)
@@ -2405,6 +2460,7 @@ pub async fn run() -> anyhow::Result<()> {
         Some(Arc::new(RateLimitState::new(
             governor::RateLimiter::keyed(quota),
             max_concurrent_requests(concurrency_input),
+            max_concurrent_requests(external_concurrency_input),
         )))
     };
 

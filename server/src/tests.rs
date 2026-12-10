@@ -1135,6 +1135,7 @@ async fn test_rate_limit_ignores_preflight() {
         rate_limit: Some(Arc::new(crate::RateLimitState::new(
             governor::RateLimiter::keyed(governor::Quota::per_minute(NonZeroU32::new(1).unwrap())),
             16,
+            16,
         ))),
         pinata_jwt: None,
         allowed_origins: vec![],
@@ -1200,6 +1201,7 @@ async fn test_rate_limit_rejects_excess_requests() {
         expose_internal_errors: false,
         rate_limit: Some(Arc::new(crate::RateLimitState::new(
             governor::RateLimiter::keyed(governor::Quota::per_minute(NonZeroU32::new(2).unwrap())),
+            16,
             16,
         ))),
         pinata_jwt: None,
@@ -1295,9 +1297,19 @@ async fn rate_limit_test_state(per_minute: u32) -> Arc<AppState> {
 }
 
 /// 同時実行上限を明示してレート制限テスト用の状態を作る。
+/// 従来ヘルパ互換として API / 外部取得の両プールを同値にする。
 async fn rate_limit_test_state_with_concurrency(
     per_minute: u32,
     concurrency: usize,
+) -> Arc<AppState> {
+    rate_limit_test_state_with_pools(per_minute, concurrency, concurrency).await
+}
+
+/// API 系と外部取得系の同時実行上限を別々に明示するテスト用状態。
+async fn rate_limit_test_state_with_pools(
+    per_minute: u32,
+    api_concurrency: usize,
+    external_concurrency: usize,
 ) -> Arc<AppState> {
     use std::num::NonZeroU32;
     let db = Arc::new(
@@ -1332,7 +1344,8 @@ async fn rate_limit_test_state_with_concurrency(
             governor::RateLimiter::keyed(governor::Quota::per_minute(
                 NonZeroU32::new(per_minute).unwrap(),
             )),
-            concurrency,
+            api_concurrency,
+            external_concurrency,
         ))),
         pinata_jwt: None,
         allowed_origins: vec![],
@@ -1399,6 +1412,7 @@ fn test_rate_limit_key_cap_rejects_when_full() {
     let mut limit = crate::RateLimitState::new(
         governor::RateLimiter::keyed(governor::Quota::per_minute(NonZeroU32::new(60).unwrap())),
         16,
+        16,
     );
     limit.max_keys = 2;
     let metrics = crate::Metrics::default();
@@ -1420,6 +1434,7 @@ async fn test_rate_limit_sweeper_runs_independently_of_finalizer() {
     let metrics = Arc::new(crate::Metrics::default());
     let rate_limit = Arc::new(crate::RateLimitState::new(
         governor::RateLimiter::keyed(governor::Quota::per_minute(NonZeroU32::new(60).unwrap())),
+        16,
         16,
     ));
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(());
@@ -1589,7 +1604,7 @@ async fn test_concurrent_request_limit_rejects_second_and_releases_permit() {
 
     let state = rate_limit_test_state_with_concurrency(100, 1).await;
     // permit の取得／返却を直接観測するためのハンドル（layer に渡す前に複製）。
-    let concurrency = Arc::clone(&state.rate_limit.as_ref().unwrap().concurrency);
+    let concurrency = Arc::clone(&state.rate_limit.as_ref().unwrap().api_concurrency);
     let app = Router::new()
         .route(
             "/hold",
@@ -1666,6 +1681,130 @@ async fn test_concurrent_request_limit_rejects_second_and_releases_permit() {
         StatusCode::OK,
         "permit 解放後は再リクエストが通ること"
     );
+}
+
+/// 外部取得系と一般 API の分類: IPFS 取得とピン留めだけが外部プールへ行く。
+#[test]
+fn test_external_fetch_request_classification() {
+    use axum::http::Method;
+    let cid = "bafkreitestcid";
+    assert!(crate::is_external_fetch_request(
+        &Method::GET,
+        &format!("/content/{cid}")
+    ));
+    assert!(crate::is_external_fetch_request(
+        &Method::HEAD,
+        &format!("/content/{cid}")
+    ));
+    assert!(crate::is_external_fetch_request(
+        &Method::POST,
+        "/content/upload"
+    ));
+    // 一般 API 系は外部プールへ行かない。
+    assert!(!crate::is_external_fetch_request(&Method::GET, "/content"));
+    assert!(!crate::is_external_fetch_request(
+        &Method::GET,
+        &format!("/content/{cid}/audit")
+    ));
+    assert!(!crate::is_external_fetch_request(
+        &Method::POST,
+        &format!("/content/{cid}/favorite")
+    ));
+    assert!(!crate::is_external_fetch_request(
+        &Method::POST,
+        &format!("/content/{cid}/support")
+    ));
+    assert!(!crate::is_external_fetch_request(
+        &Method::GET,
+        "/content/upload"
+    ));
+    assert!(!crate::is_external_fetch_request(
+        &Method::GET,
+        "/auth/login"
+    ));
+}
+
+/// セマフォ分離: 外部取得リクエストが permit を保持していても
+/// 一般 API は 429 にならず、外部取得の 2 個目だけが 429 になる。
+#[tokio::test]
+async fn test_external_fetch_permit_does_not_block_api_requests() {
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let handler_entered = Arc::clone(&entered);
+    let handler_release = Arc::clone(&release);
+
+    // API / 外部とも上限 1。レート制限クォータは十分大きく隔離する。
+    let state = rate_limit_test_state_with_pools(100, 1, 1).await;
+    let app = Router::new()
+        .route(
+            "/content/heldcid",
+            axum::routing::get(move || {
+                let entered = Arc::clone(&handler_entered);
+                let release = Arc::clone(&handler_release);
+                async move {
+                    entered.notify_one();
+                    release.notified().await;
+                    StatusCode::OK
+                }
+            }),
+        )
+        .route("/fast", axum::routing::get(|| async { StatusCode::OK }))
+        .layer(axum::middleware::from_fn_with_state(
+            state,
+            crate::rate_limit_middleware,
+        ));
+
+    let peer = test_ipv6_peer();
+    let first = tokio::spawn({
+        let app = app.clone();
+        async move {
+            app.oneshot(with_peer(
+                Request::get("/content/heldcid")
+                    .body(Body::empty())
+                    .unwrap(),
+                peer,
+            ))
+            .await
+            .unwrap()
+            .status()
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(5), entered.notified())
+        .await
+        .expect("外部取得リクエストがハンドラに到達しなかった");
+
+    // 外部プールを占有中でも一般 API は通る（分離の核心）。
+    let api_status = app
+        .clone()
+        .oneshot(with_peer(
+            Request::get("/fast").body(Body::empty()).unwrap(),
+            peer,
+        ))
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(
+        api_status,
+        StatusCode::OK,
+        "held external fetch must not starve the API semaphore pool"
+    );
+
+    // 外部取得の 2 個目は外部プール上限で 429。
+    let second_external = app
+        .clone()
+        .oneshot(with_peer(
+            Request::get("/content/heldcid")
+                .body(Body::empty())
+                .unwrap(),
+            peer,
+        ))
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(second_external, StatusCode::TOO_MANY_REQUESTS);
+
+    release.notify_one();
+    assert_eq!(first.await.unwrap(), StatusCode::OK);
 }
 
 /// R1-17: 信頼属性必須モードでは OIDC callback / refresh を年齢ゲートで拒否する。
@@ -9709,6 +9848,7 @@ async fn test_finalizer_metrics_increment() {
         governor::RateLimiter::keyed(governor::Quota::per_minute(
             std::num::NonZeroU32::new(60).unwrap(),
         )),
+        1,
         1,
     ));
     let finalizer = tokio::spawn(crate::run_moderation_finalizer(
