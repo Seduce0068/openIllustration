@@ -1255,6 +1255,9 @@ pub enum AppError {
     NotFound,
     #[error("Bad request: {0}")]
     BadRequest(String),
+    /// エクスポート等が上限を超えた場合。無制限に Vec 展開せず 413 で拒否する。
+    #[error("Payload too large: {0}")]
+    PayloadTooLarge(String),
     /// 既存CIDの再アップロード。新規ピンを作っていないため補償 unpin を走らせない。
     #[error("Content already exists")]
     ContentAlreadyExists,
@@ -1296,6 +1299,7 @@ impl IntoResponse for AppError {
             AppError::Unauthorized(msg) => (StatusCode::UNAUTHORIZED, msg),
             AppError::NotFound => (StatusCode::NOT_FOUND, "Resource not found".to_string()),
             AppError::BadRequest(msg) => (StatusCode::BAD_REQUEST, msg),
+            AppError::PayloadTooLarge(msg) => (StatusCode::PAYLOAD_TOO_LARGE, msg),
             AppError::ContentAlreadyExists => (
                 StatusCode::BAD_REQUEST,
                 "Content already exists".to_string(),
