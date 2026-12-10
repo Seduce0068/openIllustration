@@ -89,7 +89,7 @@ export JWT_RSA_PRIVATE_KEY_PEM="$(cat new-signing-key.pem)"
 ```
 
    注: 上記 `export` 例は**開発用（対話シェル専用）**であり、本番の systemd
-   サービスへは反映されない。実注入経路は `deploy/openillustration.service:25-30` の
+   サービスへは反映されない。実注入経路は `deploy/openillustration.service:28-33` の
    `EnvironmentFile=/etc/openillustration/server.env`（`Environment=` より
    後勝ち）である。段階2では末尾の「systemd 配布の実注入経路」の順序で
    `server.env` 更新 → doctor --strict → `systemctl restart` →
@@ -165,7 +165,7 @@ cut -d. -f1 <<<"$TOKEN" | tr '_-' '/+' | base64 -d 2>/dev/null | jq -r .kid
 
 `export JWT_RSA_PRIVATE_KEY_PEM=...` は対話シェル限定の環境変数であり、
 systemd サービスの環境へは反映されない。実注入経路は
-`deploy/openillustration.service:25-30` の
+`deploy/openillustration.service:28-33` の
 `EnvironmentFile=/etc/openillustration/server.env` である。`Environment=` より
 `EnvironmentFile` が後勝ちのため、秘密値は `server.env` 側で管理する。
 
@@ -173,7 +173,7 @@ systemd サービスの環境へは反映されない。実注入経路は
 
 1. `/etc/openillustration/server.env` の該当行のみを更新する。
    `MIGRATIONS_DIR` など他行は保持し、所有者 `openillustration:openillustration`、
-   権限 `0600` を維持する（`deploy/openillustration.service:26-27`）。
+   権限 `0600` を維持する（`deploy/openillustration.service:29-30`）。
    秘密値そのものを本文やログへ書き出さないこと。
 
    ```bash
