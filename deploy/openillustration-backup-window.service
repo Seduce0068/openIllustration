@@ -54,3 +54,24 @@ UMask=0077
 # SyslogIdentifier は journald の検索タグ（通知先ではない）。変更しても通知は飛ばない。
 # バックアップ失敗は ALERT_CMD、再起動失敗は本 unit の失敗結果を監視して通知する。
 SyslogIdentifier=openillustration-backup-window
+# サンドボックス強化。ただし ExecStartPre= / ExecStopPost= の +systemctl は
+# User= を無視して root でアプリ unit を停止/起動するため、壊れない範囲に限る。
+# 名前空間系（ProtectSystem=strict / PrivateTmp= / PrivateDevices= 等）は
+# +systemctl にも適用されるが、systemctl は /run/systemd/private への
+# ソケット通信で停止/起動するため、読取専用マウントでは壊れない。
+# 書込み先は backup unit と同じく BACKUP_DIR と読込元 DB のディレクトリに限る
+# （+systemctl 自体は書込みを要しない）。GNUPGHOME のホーム外配置は
+# openillustration-backup.service の注記を参照すること。
+# INVARIANT: CapabilityBoundingSet= は制限しない。+systemctl は root の
+# 全権限を前提とする経路であり、制限するとアプリ unit の停止/起動を
+# 壊す恐れがあるため、この unit では意図的に未設定とする。
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+ReadWritePaths=/var/backups/openillustration /var/lib/openillustration

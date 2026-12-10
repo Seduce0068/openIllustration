@@ -378,7 +378,9 @@ systemd 版ではタイマーが窓 unit を起動し、次の順で実行する
 `[Service] Environment=APP_UNIT=<実 unit 名>` を上書き）。`+` 接頭辞は systemd が
 `User=` / `Group=` を無視して当該コマンドを root で実行するものであり、`sudoers` / `polkit`
 での権限付与は不要。`backup-rotate.sh` 自体は `User=openillustration` で実行され、
-成果物の所有者は従来どおり維持される。
+成果物の所有者は従来どおり維持される。窓 unit には `ProtectSystem=strict` 等の
+名前空間系サンドボックスを適用済みだが、`CapabilityBoundingSet=` は
+root の `+systemctl` 経路を壊さないため意図的に制限していない。
 
 ```bash
 echo "== 窓 unit とタイマーの状態確認 =="
