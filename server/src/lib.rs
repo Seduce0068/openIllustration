@@ -163,6 +163,12 @@ pub(crate) fn sha256_hex(data: impl AsRef<[u8]>) -> String {
 #[derive(Clone)]
 pub struct AppState {
     pub db: Arc<Connection>,
+    /// 読取専用コネクションプール。書き込み用 `db` とは別接続であり、
+    /// ローカル DB の WAL モード下では書き込みトランザクションと並行して
+    /// スナップショットを読める。書き込み接続を共用する構成
+    /// （in-memory テスト等）ではプール側が共用である旨を持ち、
+    /// 読取開始時に write_lock へフォールバックする（`begin_read_tx` 参照）。
+    pub read_db: ReadDbPool,
     pub http_client: Client,
     /// JWT の署名・検証鍵。起動時に確定し、ヘッダからは選ばせない。
     pub jwt_keys: Arc<jwt::JwtKeys>,
@@ -210,6 +216,134 @@ pub struct AppState {
     /// `/auth/refresh` の Origin 完全一致検証に使う許可オリジン。
     /// `build_router` が `allowed_origins()` の結果を格納する。
     pub allowed_origins: Vec<HeaderValue>,
+}
+
+/// 読取専用コネクションプール。
+///
+/// libSQL の `Connection` は同時に 1 つのトランザクションしか保持できないため、
+/// 読取スナップショットを並行させるには接続自体を分離する必要がある。
+/// プールから接続を checkout し、ガードの Drop で返却する。返却前の接続は
+/// 他の読取トランザクションへ渡らないため、1 接続 1 トランザクションが保たれる。
+/// 本番（ローカルファイル DB / リモート DB）では [`ReadDbPool::separate`] で
+/// 書き込み接続とは別の接続を複数用意し、WAL 下の並行読みを可能にする。
+/// in-memory DB は接続ごとに別 DB になるため、テストでは書き込み接続を
+/// 共用する [`ReadDbPool::single_shared`] を使い、読取側は write_lock へ
+/// フォールバックして従来の直列化を維持する。
+#[derive(Clone)]
+pub struct ReadDbPool {
+    inner: Arc<ReadDbPoolInner>,
+}
+
+struct ReadDbPoolInner {
+    /// 返却済み（未使用）接続の空きスタック。checkout 中の接続は含まれない。
+    free: Mutex<Vec<Arc<Connection>>>,
+    /// 接続返却時に 1 人の待機者を起こす通知。
+    available: tokio::sync::Notify,
+    /// プール接続が書き込み接続と同一コネクションを共用する構成か。
+    /// 真の場合、読取トランザクションは書き込みと直列化するため
+    /// write_lock の取得が必須になる（`begin_read_tx` が参照する）。
+    shares_write_connection: bool,
+    /// 生成時に渡された接続の総数（checkout 中も変わらない）。
+    total: usize,
+}
+
+/// プールから checkout した接続のガード。Drop で接続をプールへ返却する。
+pub struct ReadDbPoolGuard {
+    inner: Arc<ReadDbPoolInner>,
+    connection: Option<Arc<Connection>>,
+}
+
+impl ReadDbPoolGuard {
+    /// checkout した接続（返却前のみ有効な借用）。
+    pub fn connection(&self) -> &Arc<Connection> {
+        self.connection
+            .as_ref()
+            .expect("pool guard used after its connection was returned")
+    }
+}
+
+impl Drop for ReadDbPoolGuard {
+    fn drop(&mut self) {
+        if let Some(connection) = self.connection.take() {
+            if let Ok(mut free) = self.inner.free.lock() {
+                free.push(connection);
+            }
+            self.inner.available.notify_one();
+        }
+    }
+}
+
+impl ReadDbPool {
+    fn new(connections: Vec<Arc<Connection>>, shares_write_connection: bool) -> Self {
+        assert!(
+            !connections.is_empty(),
+            "read pool must have at least one connection"
+        );
+        let total = connections.len();
+        Self {
+            inner: Arc::new(ReadDbPoolInner {
+                free: Mutex::new(connections),
+                available: tokio::sync::Notify::new(),
+                shares_write_connection,
+                total,
+            }),
+        }
+    }
+
+    /// 書き込み接続と同一コネクションを共用する単一接続プール（テスト用）。
+    ///
+    /// in-memory DB では別接続は別 DB として見えるため、書き込みを
+    /// 確実に見せるには共用が必須である。読取トランザクションは
+    /// `begin_read_tx` が write_lock 配下で開始する。
+    pub fn single_shared(connection: Arc<Connection>) -> Self {
+        Self::new(vec![connection], true)
+    }
+
+    /// 書き込み接続とは別の接続からなるプール（本番用）。
+    ///
+    /// ローカル DB では WAL により書き込みトランザクションと並行して
+    /// 読め、リモート DB でも同一 Database への別接続として同様に分離できる。
+    pub fn separate(connections: Vec<Arc<Connection>>) -> Self {
+        Self::new(connections, false)
+    }
+
+    /// プールに登録された接続の総数。
+    pub fn connection_count(&self) -> usize {
+        self.inner.total
+    }
+
+    /// プール接続が書き込み接続と同一コネクションを共用する構成か。
+    fn shares_write_connection(&self) -> bool {
+        self.inner.shares_write_connection
+    }
+
+    /// 空き接続を 1 つ checkout する。全接続が使用中なら返却を待つ。
+    pub async fn acquire(&self) -> Result<ReadDbPoolGuard, AppError> {
+        loop {
+            {
+                let mut free = self
+                    .inner
+                    .free
+                    .lock()
+                    .map_err(|_| AppError::Internal("read pool is poisoned".to_string()))?;
+                if let Some(connection) = free.pop() {
+                    return Ok(ReadDbPoolGuard {
+                        inner: Arc::clone(&self.inner),
+                        connection: Some(connection),
+                    });
+                }
+            }
+            // 通知の取りこぼしを防ぐため、待機登録（enable）してから再確認する。
+            // 返却が「空確認後・enable 前」に起きても notify_one の許可が残り、
+            // enable が真を返して即座に再確認へ戻る。
+            let notified = self.inner.available.notified();
+            tokio::pin!(notified);
+            if notified.as_mut().enable() {
+                continue;
+            }
+            notified.await;
+        }
+    }
 }
 
 impl Drop for AppState {
@@ -1055,6 +1189,58 @@ pub(crate) async fn begin_write_tx(
     begin_write_tx_sql(db).await
 }
 
+/// 読取専用接続で `BEGIN DEFERRED` の単一スナップショットを開始する。
+///
+/// 本番の分離プールでは write_lock（`DB_WRITE_LOCKS`）を取得しないため、
+/// 書き込みトランザクション実行中でも WAL の旧スナップショットを読める。
+/// 書き込み接続を共用する構成（in-memory テスト等）では同一接続上に
+/// トランザクションが 1 つしか保持できないため、従来どおり write_lock
+/// 配下でのみ開始する（その場合だけ書き込み完了を待つ）。
+/// ガード類はフィールド宣言順にドロップされるため、`tx` を先に宣言し、
+/// ロールバック／コミット完了前に接続とロックを先に解放しない。
+pub(crate) struct ReadSnapshotTx {
+    tx: libsql::Transaction,
+    _pool_guard: ReadDbPoolGuard,
+    _write_guard: Option<tokio::sync::OwnedMutexGuard<()>>,
+}
+
+impl ReadSnapshotTx {
+    /// 読み取りのみのトランザクションを明示的に終了する。
+    /// 途中のクエリが `?` で早期 return した場合は Drop が ROLLBACK する。
+    pub(crate) async fn commit(self) -> Result<(), AppError> {
+        self.tx
+            .commit()
+            .await
+            .map_err(|e| AppError::Internal(format!("Transaction commit failed: {}", e)))
+    }
+}
+
+impl std::ops::Deref for ReadSnapshotTx {
+    type Target = Connection;
+
+    fn deref(&self) -> &Self::Target {
+        &self.tx
+    }
+}
+
+pub(crate) async fn begin_read_tx(state: &AppState) -> Result<ReadSnapshotTx, AppError> {
+    let pool_guard = state.read_db.acquire().await?;
+    let write_guard = if state.read_db.shares_write_connection() {
+        Some(write_lock(&state.db).await?.lock_owned().await)
+    } else {
+        None
+    };
+    let tx = pool_guard
+        .connection()
+        .transaction_with_behavior(libsql::TransactionBehavior::Deferred)
+        .await?;
+    Ok(ReadSnapshotTx {
+        tx,
+        _pool_guard: pool_guard,
+        _write_guard: write_guard,
+    })
+}
+
 #[derive(thiserror::Error, Debug)]
 pub enum AppError {
     #[error("Database error: {0}")]
@@ -1894,6 +2080,61 @@ pub(crate) async fn enable_foreign_keys(db: &Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// 本番の読取プールが保持する接続数。書き込みは単一ライターのまま維持し、
+/// 読取だけを複数接続で並行させる（WAL 下では読者が書き込みをブロックしない）。
+pub const READ_POOL_SIZE: usize = 4;
+
+/// 全接続共通の busy timeout。WAL 下でもチェックポイント等の一時競合で
+/// 即 `SQLITE_BUSY` にせず、短時間の待機で吸収する。
+pub const DB_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// ローカル接続へ WAL モードと busy_timeout を明示設定する。
+///
+/// `PRAGMA journal_mode=WAL` は DB ファイルへ永続化され、`query` で
+/// 結果行を受け取る必要がある（`execute` は行を返さない）。
+/// in-memory DB は WAL 化できないため `memory` のまま受理する。
+/// それ以外で WAL にならなかった場合は起動を止める（fail-closed）。
+/// 呼び出し側はトランザクション開始前に呼ぶこと（journal_mode は
+/// トランザクション中は変更できない）。
+pub(crate) async fn enable_wal_and_busy_timeout(db: &Connection) -> anyhow::Result<()> {
+    db.busy_timeout(DB_BUSY_TIMEOUT)?;
+    let mode = {
+        let mut rows = db.query("PRAGMA journal_mode=WAL", ()).await?;
+        match rows.next().await? {
+            Some(row) => row.get::<String>(0)?,
+            None => String::new(),
+        }
+    };
+    if mode.eq_ignore_ascii_case("wal") || mode.eq_ignore_ascii_case("memory") {
+        Ok(())
+    } else {
+        anyhow::bail!("failed to enable WAL journal mode (got {mode})")
+    }
+}
+
+/// WAL をメイン DB ファイルへチェックポイント（TRUNCATE）する。
+///
+/// graceful shutdown の末尾で呼び、停止時点で `-wal` に未適用データが
+/// 残らないようにする。バックアップ窓はサーバー停止後に
+/// `VACUUM INTO` でスナップショットを取るため、停止時の適用漏れは
+/// バックアップ内容には影響しないが、`.db` 本体だけを運ぶ運用や
+/// 復元側のサイドカー拒否（`-wal`/`-shm` が残っていれば拒否）と
+/// 整合させるために明示的に適用する。読者が残っていて TRUNCATE
+/// できない場合は busy をエラーとして返し、呼び出し側は警告に留める。
+pub(crate) async fn checkpoint_wal(db: &Connection) -> anyhow::Result<()> {
+    let mut rows = db.query("PRAGMA wal_checkpoint(TRUNCATE)", ()).await?;
+    match rows.next().await? {
+        Some(row) => {
+            let busy: i64 = row.get(0)?;
+            if busy != 0 {
+                anyhow::bail!("wal_checkpoint(TRUNCATE) is busy");
+            }
+            Ok(())
+        }
+        None => Ok(()),
+    }
+}
+
 /// 参照先が存在しない外部キー（孤立行）を検出し、可読な文字列で返す。
 ///
 /// 検出結果の扱い（本番 fail-closed / 開発 warn）は呼び出し側の
@@ -2207,23 +2448,47 @@ pub async fn run() -> anyhow::Result<()> {
     // sign_audit_export の database_token_from_env_value と同じ契約。
     let db_token = database_token_from_env_value(common::env::read_env("DATABASE_TOKEN"))?;
 
-    let db = if let Some(path) = &local_path {
-        let connection = Builder::new_local(path).build().await?.connect()?;
+    // 書き込み用接続と読取プールを分離する。同一 Database から複数接続を
+    // 開き、ローカル DB には WAL + busy_timeout を全接続へ明示設定する
+    // （journal_mode はファイル永続 + busy_timeout は接続単位のため両方必要）。
+    // in-memory DB は接続ごとに別 DB になるため、書き込み接続を共用する
+    // 単一接続プールへ倒し、読取側は write_lock で直列化する。
+    let (db, read_pool) = if let Some(path) = &local_path {
+        let database = Builder::new_local(path).build().await?;
+        let connection = database.connect()?;
+        enable_wal_and_busy_timeout(&connection).await?;
         // SQLite/libSQL の FK 制約はコネクション単位。migration より前に有効化する。
         // これにより 012_favorites の ON DELETE CASCADE などが本番でも効く。
         enable_foreign_keys(&connection).await?;
-        connection
+        let read_pool = if path == ":memory:" {
+            ReadDbPool::single_shared(Arc::new(connection.clone()))
+        } else {
+            let mut read_connections = Vec::with_capacity(READ_POOL_SIZE);
+            for _ in 0..READ_POOL_SIZE {
+                let read_connection = database.connect()?;
+                enable_wal_and_busy_timeout(&read_connection).await?;
+                enable_foreign_keys(&read_connection).await?;
+                read_connections.push(Arc::new(read_connection));
+            }
+            ReadDbPool::separate(read_connections)
+        };
+        (connection, read_pool)
     } else {
         // リモート DB では PRAGMA がコネクション単位で効かないため、書き込み側で
         // 参照整合性を担保する必要がある（単一ライター警告とは別に明示する）。
         warn!(
             "remote DB configured: `PRAGMA foreign_keys = ON` is per-connection and not enforced; ensure referential integrity at the writer"
         );
-        Builder::new_remote(db_url, db_token)
-            .build()
-            .await?
-            .connect()?
+        let database = Builder::new_remote(db_url, db_token).build().await?;
+        let connection = database.connect()?;
+        let mut read_connections = Vec::with_capacity(READ_POOL_SIZE);
+        for _ in 0..READ_POOL_SIZE {
+            read_connections.push(Arc::new(database.connect()?));
+        }
+        (connection, ReadDbPool::separate(read_connections))
     };
+    // 停止時チェックポイントの対象はローカルファイル DB のみ（in-memory / リモートは対象外）。
+    let db_is_local_file = local_path.as_deref().is_some_and(|path| path != ":memory:");
 
     // 単一ライター運用を起動時に強制する。ロックファイルを原子的に作成し、
     // 第二インスタンスの起動を fail-closed で拒否する。
@@ -2476,6 +2741,7 @@ pub async fn run() -> anyhow::Result<()> {
     }
     let shared_state = Arc::new(AppState {
         db: Arc::new(db),
+        read_db: read_pool,
         http_client: build_http_client(oidc_http_timeout(oidc_timeout_input))
             .map_err(|e| anyhow::anyhow!("Failed to build HTTP client: {e}"))?,
         jwt_keys: Arc::new(jwt_keys),
@@ -2509,6 +2775,8 @@ pub async fn run() -> anyhow::Result<()> {
     });
 
     let worker_db = Arc::clone(&shared_state.db);
+    // 停止時 WAL チェックポイント用。shared_state は build_router へ move されるため先に複製する。
+    let checkpoint_db = Arc::clone(&shared_state.db);
     let worker_oidc = shared_state.oidc.clone();
     let worker_metrics = Arc::clone(&shared_state.metrics);
     // 周期 purge が revoked_sessions の positive-only キャッシュも回収できるよう渡す。
@@ -2616,6 +2884,15 @@ pub async fn run() -> anyhow::Result<()> {
         Ok(()) => {}
         Err(error) => {
             tracing::error!("Rate limit sweeper task failed: {}", error);
+        }
+    }
+    // サーバー・周期タスク停止後に WAL をメイン DB へ適用する。
+    // バックアップ窓は停止後に VACUUM INTO を取るため失敗しても起動失敗にはせず、
+    // instance.lock 削除（バックアップ/復元側のサイドカー拒否の前提）より前に警告として残す。
+    if db_is_local_file {
+        match checkpoint_wal(&checkpoint_db).await {
+            Ok(()) => tracing::info!("WAL checkpoint completed before shutdown"),
+            Err(error) => tracing::warn!("WAL checkpoint failed during shutdown: {error}"),
         }
     }
     // ロックファイルを削除して次の起動を許可する。
@@ -4841,10 +5118,12 @@ pub async fn get_content(
 
     // 一覧と同じく Approve 済みのみ配信する。通報中（Reported）/却下（Rejected）は
     // CID を知っていても直接取得できないようにする（暫定非表示の実効化）。
-    // rows をこのスコープで閉じ、後続の IPFS I/O 中は共有 Connection を保持しない。
+    // 読取プール接続で読み、rows と checkout ガードをこのスコープで閉じて
+    // 後続の IPFS I/O 中は接続を保持しない（書き込み接続とも競合しない）。
     let (expected_checksum, content_kind): (String, String) = {
-        let mut rows = state
-            .db
+        let read_guard = state.read_db.acquire().await?;
+        let mut rows = read_guard
+            .connection()
             .query(
                 "SELECT checksum, type FROM contents WHERE cid = ? AND status = 'Approved'",
                 [cid.clone()],
@@ -4959,12 +5238,13 @@ pub async fn get_content(
             }
 
             // 取得開始時に Approved を読んだ後も、IPFS I/O の間に mod_report で
-            // Reported / Rejected へ更新される可能性がある。共有 Connection の
-            // 制約上 read tx は使わず、レスポンス組み立て直前に status を再 SELECT
-            // して最新状態を確認する。Approved でなければ古い判定で返さず 404。
+            // Reported / Rejected へ更新される可能性がある。レスポンス組み立て直前に
+            // 読取プールで status を再 SELECT して最新状態を確認する。
+            // Approved でなければ古い判定で返さず 404。
             let current_status: Option<String> = {
-                let mut status_rows = state
-                    .db
+                let read_guard = state.read_db.acquire().await?;
+                let mut status_rows = read_guard
+                    .connection()
                     .query("SELECT status FROM contents WHERE cid = ?", [cid.clone()])
                     .await?;
                 if let Some(row) = status_rows.next().await? {
@@ -6898,20 +7178,15 @@ pub async fn mod_stats(
     require_moderation_operator(&state, &claims.sub).await?;
 
     // 3 表の読み取りを単一の BEGIN DEFERRED スナップショットで包む
-    // （R5-04 / me_export と同じ形）。共有 Connection は同時に 1 つの BEGIN
-    // しか保持できないため write_lock 配下で開始し、ガードを tx より後に
-    // ドロップする（宣言順 (_write_guard, tx) を維持）。
-    let (_write_guard, tx) = begin_write_tx(&state.db).await?;
+    // （R5-04 / me_export と同じ形）。読取プール接続で開始するため
+    // 書き込みトランザクションの write_lock を占有しない。
+    let tx = begin_read_tx(&state).await?;
 
     let audits = load_mod_audit_counts(&tx).await?;
     let governance = load_mod_governance_counts(&tx).await?;
     let conclusions = load_mod_conclusion_counts(&tx).await?;
 
-    // 読み取りのみだが明示的にコミットしてトランザクションを終了する。
-    // 途中のクエリが `?` で早期 return した場合は Drop が ROLLBACK する。
-    tx.commit()
-        .await
-        .map_err(|e| AppError::Internal(format!("Transaction commit failed: {}", e)))?;
+    tx.commit().await?;
 
     Ok(Json(build_mod_stats(
         &chrono::Utc::now().to_rfc3339(),
@@ -6931,17 +7206,15 @@ pub async fn public_mod_stats(
 ) -> Result<Json<PublicModStatsResponse>, AppError> {
     // 認証（AuthClaims extractor）は BEGIN より前に解決済み。
     // 3 表の読み取りを単一の BEGIN DEFERRED スナップショットで包む
-    // （R5-04 / me_export と同じ形）。宣言順 (_write_guard, tx) を維持し、
-    // コミット後にガードをドロップして write_lock を解放する。
-    let (_write_guard, tx) = begin_write_tx(&state.db).await?;
+    // （R5-04 / me_export と同じ形）。読取プール接続で開始するため
+    // 書き込みトランザクションの write_lock を占有しない。
+    let tx = begin_read_tx(&state).await?;
 
     let audits = load_mod_audit_counts(&tx).await?;
     let governance = load_mod_governance_counts(&tx).await?;
     let conclusions = load_mod_conclusion_counts(&tx).await?;
 
-    tx.commit()
-        .await
-        .map_err(|e| AppError::Internal(format!("Transaction commit failed: {}", e)))?;
+    tx.commit().await?;
 
     Ok(Json(build_public_mod_stats(&build_mod_stats(
         &chrono::Utc::now().to_rfc3339(),
