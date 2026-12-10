@@ -87,6 +87,9 @@ test.describe('Content search and filtering (R5-01)', () => {
     await page.goto('/');
     await page.getByRole('button', { name: 'CONNECT WITH JPKI' }).click();
     await expect(page.getByRole('link', { name: 'BROWSE' })).toBeVisible({ timeout: 10000 });
+    // R2-LANG: 英文プレースホルダの検索入力には lang="en" が付与される（SEC-01/ID-06）。
+    await expect(page.locator('input#content-q')).toHaveAttribute('lang', 'en');
+    await expect(page.locator('input#content-tag')).toHaveAttribute('lang', 'en');
 
     // 初期表示では全件とメタデータが見える
     await expect(page.getByText('Moonlit Harbor')).toBeVisible({ timeout: 20000 });

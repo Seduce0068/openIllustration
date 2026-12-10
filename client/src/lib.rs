@@ -2923,6 +2923,7 @@ where
                             id="content-q"
                             name="q"
                             type="search"
+                            lang="en"
                             autocomplete="off"
                             autocapitalize="none"
                             spellcheck="false"
@@ -2940,6 +2941,7 @@ where
                             id="content-tag"
                             name="tag"
                             type="search"
+                            lang="en"
                             autocomplete="off"
                             autocapitalize="none"
                             spellcheck="false"
@@ -4276,6 +4278,7 @@ fn Upload(user_hash: String, token: String) -> impl IntoView {
                         id="upload-title"
                         name="title"
                         type="text"
+                        lang="en"
                         maxlength=UPLOAD_TITLE_MAX_LEN
                         placeholder="TITLE"
                         aria-invalid=move || if metadata_invalid.get() { "true" } else { "false" }
@@ -4297,6 +4300,7 @@ fn Upload(user_hash: String, token: String) -> impl IntoView {
                     <textarea
                         id="upload-description"
                         name="description"
+                        lang="en"
                         maxlength=UPLOAD_DESCRIPTION_MAX_LEN
                         placeholder="DESCRIPTION"
                         aria-invalid=move || if metadata_invalid.get() { "true" } else { "false" }
@@ -4319,6 +4323,7 @@ fn Upload(user_hash: String, token: String) -> impl IntoView {
                         id="upload-tags"
                         name="tags"
                         type="text"
+                        lang="en"
                         maxlength=UPLOAD_TAGS_MAX_LEN
                         placeholder="FANTASY, SCIFI"
                         aria-invalid=move || if metadata_invalid.get() { "true" } else { "false" }
