@@ -410,6 +410,10 @@ systemctl list-timers openillustration-backup.timer
 `backup.env` の `DATABASE_URL` は `server.env` と同じ絶対 `file:` パスへ同期させること
 （unit/cron には既定値をハードコードしていないため、未設定なら起動前に失敗する）
 （サーバー側の `MIGRATIONS_DIR` override 実装と合わせて有効化）。
+アプリ unit は `ProtectSystem=strict` で書込み先を
+`ReadWritePaths=/var/lib/openillustration` に限るため、配置前に同ディレクトリを
+`openillustration` 所有で用意すること（`DATABASE_URL` を変える場合は drop-in で追随）。
+既定ログは `Environment=LOG_FORMAT=json`（`server.env` で上書き可能）。
 
 - 停止待ち時間の契約: window unit の `TimeoutStartSec=1800` は自 unit の Exec にしかかからず、
   `ExecStartPre` の `systemctl stop` が待つアプリ unit の `TimeoutStopSec` は別値。

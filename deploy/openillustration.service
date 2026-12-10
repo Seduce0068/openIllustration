@@ -22,6 +22,9 @@ Group=openillustration
 # サーバー側の MIGRATIONS_DIR override が有効なときに参照される。
 # 開発フォールバック（CARGO_MANIFEST_DIR）に依存させないため、本番では必ず設定する。
 Environment=MIGRATIONS_DIR=/opt/openIllustration/migrations
+# 構造化ログ（1行1 JSON）を既定にする。EnvironmentFile= より前に置くため、
+# server.env の LOG_FORMAT= で上書きできる（出現順に後勝ちでマージされる）。
+Environment=LOG_FORMAT=json
 # 秘密情報（JWT_SECRET / PINATA_JWT / 決済鍵 等）は環境ファイルからのみ注入する。
 # 配置前に /etc/openillustration/server.env が所有者 openillustration・権限 0600
 # であることを確認すること（0600 必須。緩い権限では配置しない）。
@@ -38,6 +41,23 @@ ExecStart=/opt/openIllustration/target/release/server
 # 既定30秒・最大300秒）より大きく設定する。330 = 300 + 予備。
 TimeoutStopSec=330
 SyslogIdentifier=openillustration
+# サンドボックス強化。ProtectSystem=strict はルート FS を読取専用にするため、
+# DB の書込み先だけを ReadWritePaths で開く。既定の DATABASE_URL は
+# file:/var/lib/openillustration/local.db で、instance.lock も同ディレクトリに
+# 導出される（server.env で DATABASE_URL を別パスへ変えた場合は drop-in で追随）。
+# ProtectHome=true でホームは不可視になるため、秘密はホームに置かず
+# server.env（0600）からのみ注入する前提を維持する。
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true
+CapabilityBoundingSet=
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+ReadWritePaths=/var/lib/openillustration
 
 [Install]
 WantedBy=multi-user.target
