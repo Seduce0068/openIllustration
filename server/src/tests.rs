@@ -191,6 +191,7 @@ async fn setup_app_with_options(
 
     let shared_state = Arc::new(AppState {
         db: db.clone(),
+        read_db: crate::ReadDbPool::single_shared(db.clone()),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth,
@@ -243,6 +244,7 @@ async fn setup_app_with_jwt_keys(
 
     let shared_state = Arc::new(AppState {
         db: db.clone(),
+        read_db: crate::ReadDbPool::single_shared(db.clone()),
         http_client: test_http_client(),
         jwt_keys,
         allow_mock_auth: false,
@@ -387,6 +389,7 @@ async fn setup_app_with_payments(
 
     let shared_state = Arc::new(AppState {
         db: db.clone(),
+        read_db: crate::ReadDbPool::single_shared(db.clone()),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: true,
@@ -436,6 +439,7 @@ async fn setup_app_with_hd_payments(xprv: &str) -> (Router, Arc<libsql::Connecti
 
     let shared_state = Arc::new(AppState {
         db: db.clone(),
+        read_db: crate::ReadDbPool::single_shared(db.clone()),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: true,
@@ -789,6 +793,7 @@ async fn setup_app_with_oidc_age_policy_and_cookie_secure(
 
     let shared_state = Arc::new(AppState {
         db: db.clone(),
+        read_db: crate::ReadDbPool::single_shared(db.clone()),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: false,
@@ -1114,6 +1119,7 @@ async fn test_rate_limit_ignores_preflight() {
     );
     init_schema(&db).await;
     let state = Arc::new(AppState {
+        read_db: crate::ReadDbPool::single_shared(db.clone()),
         db,
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
@@ -1181,6 +1187,7 @@ async fn test_rate_limit_rejects_excess_requests() {
     );
     init_schema(&db).await;
     let state = Arc::new(AppState {
+        read_db: crate::ReadDbPool::single_shared(db.clone()),
         db,
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
@@ -1322,6 +1329,7 @@ async fn rate_limit_test_state_with_pools(
     );
     init_schema(&db).await;
     Arc::new(AppState {
+        read_db: crate::ReadDbPool::single_shared(db.clone()),
         db,
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
@@ -5211,6 +5219,7 @@ async fn test_vote_consensus_rejects_content() {
 
     let shared_state = Arc::new(AppState {
         db: Arc::new(db.clone()),
+        read_db: crate::ReadDbPool::single_shared(Arc::new(db.clone())),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: true,
@@ -5396,6 +5405,7 @@ async fn test_duplicate_vote_rejected() {
 
     let shared_state = Arc::new(AppState {
         db: Arc::new(db.clone()),
+        read_db: crate::ReadDbPool::single_shared(Arc::new(db.clone())),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: true,
@@ -5615,6 +5625,7 @@ async fn test_vote_after_conclusion_rejected() {
 
     let shared_state = Arc::new(AppState {
         db: Arc::new(db.clone()),
+        read_db: crate::ReadDbPool::single_shared(Arc::new(db.clone())),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: true,
@@ -5700,6 +5711,7 @@ async fn test_vote_for_missing_report_returns_404() {
 
     let shared_state = Arc::new(AppState {
         db: Arc::new(db.clone()),
+        read_db: crate::ReadDbPool::single_shared(Arc::new(db.clone())),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: true,
@@ -5791,6 +5803,7 @@ async fn setup_vote_signature_test() -> (Router, libsql::Connection) {
 
     let shared_state = Arc::new(AppState {
         db: Arc::new(db.clone()),
+        read_db: crate::ReadDbPool::single_shared(Arc::new(db.clone())),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: true,
@@ -5913,6 +5926,7 @@ async fn test_vote_with_invalid_signature_rejected() {
 
     let shared_state = Arc::new(AppState {
         db: Arc::new(db.clone()),
+        read_db: crate::ReadDbPool::single_shared(Arc::new(db.clone())),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: true,
@@ -6095,6 +6109,7 @@ async fn test_vote_with_invalid_payload_rejected() {
 
     let shared_state = Arc::new(AppState {
         db: Arc::new(db.clone()),
+        read_db: crate::ReadDbPool::single_shared(Arc::new(db.clone())),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: true,
@@ -6166,6 +6181,7 @@ async fn test_vote_with_sub_mismatch_rejected() {
 
     let shared_state = Arc::new(AppState {
         db: Arc::new(db.clone()),
+        read_db: crate::ReadDbPool::single_shared(Arc::new(db.clone())),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: true,
@@ -7569,6 +7585,7 @@ async fn test_payment_verify_cas_rejects_stale_status() {
 
     let shared_state = Arc::new(AppState {
         db: db.clone(),
+        read_db: crate::ReadDbPool::single_shared(db.clone()),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: false,
@@ -7656,6 +7673,7 @@ async fn test_payment_verify_stage2_cas_rejects_race_after_detected() {
 
     let shared_state = Arc::new(AppState {
         db: db.clone(),
+        read_db: crate::ReadDbPool::single_shared(db.clone()),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: false,
@@ -7767,6 +7785,7 @@ async fn test_payment_verify_mismatch_is_terminal() {
     });
     let shared_state = Arc::new(AppState {
         db: db.clone(),
+        read_db: crate::ReadDbPool::single_shared(db.clone()),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: false,
@@ -8005,6 +8024,7 @@ async fn test_payment_verify_mismatch_cas_conflict() {
 
     let shared_state = Arc::new(AppState {
         db: db.clone(),
+        read_db: crate::ReadDbPool::single_shared(db.clone()),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: false,
@@ -10258,6 +10278,7 @@ async fn test_logout_revokes_session() {
     // 同じ JWT は 401 になる（他インスタンスの logout が即時に反映される）。
     let second_state = Arc::new(AppState {
         db: db.clone(),
+        read_db: crate::ReadDbPool::single_shared(db.clone()),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: false,
@@ -12526,6 +12547,7 @@ async fn setup_verified_age_app(
 
     let state = Arc::new(AppState {
         db: db.clone(),
+        read_db: crate::ReadDbPool::single_shared(db.clone()),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: true,
@@ -12733,6 +12755,7 @@ async fn test_verified_age_claims_rejected_when_mock_auth_disabled() {
     init_schema(&db).await;
     let state = Arc::new(AppState {
         db: db.clone(),
+        read_db: crate::ReadDbPool::single_shared(db.clone()),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: false,
@@ -13040,6 +13063,7 @@ async fn setup_mod_app_with_operators(operators: &[&str]) -> (Router, libsql::Co
 
     let state = Arc::new(AppState {
         db: Arc::new(db.clone()),
+        read_db: crate::ReadDbPool::single_shared(Arc::new(db.clone())),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: true,
@@ -13742,6 +13766,7 @@ async fn test_ban_commits_db_threshold_before_memory_update() {
 
     let state = Arc::new(AppState {
         db: Arc::new(db.clone()),
+        read_db: crate::ReadDbPool::single_shared(Arc::new(db.clone())),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: true,
@@ -13819,6 +13844,7 @@ async fn test_ban_memory_threshold_is_monotonic() {
         Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
     let state = Arc::new(AppState {
         db: Arc::new(db.clone()),
+        read_db: crate::ReadDbPool::single_shared(Arc::new(db.clone())),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: true,
@@ -15335,6 +15361,7 @@ async fn test_readiness_returns_503_while_shutting_down() {
     let shutting_down = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let state = Arc::new(AppState {
         db: db.clone(),
+        read_db: crate::ReadDbPool::single_shared(db.clone()),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: true,
@@ -15989,6 +16016,7 @@ async fn test_refresh_rejects_revoked_sub_with_empty_in_memory_state() {
     // プロセス再起動相当: メモリの失効表は空だが DB は同じものを共有する。
     let state = Arc::new(AppState {
         db: db.clone(),
+        read_db: crate::ReadDbPool::single_shared(db.clone()),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: false,
@@ -19214,6 +19242,7 @@ async fn setup_me_export_app() -> Router {
 
     let shared_state = Arc::new(AppState {
         db: db.clone(),
+        read_db: crate::ReadDbPool::single_shared(db.clone()),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: true,
@@ -19684,6 +19713,7 @@ async fn me_export_snapshot_consistent_under_concurrent_ban_write() {
 
     let shared_state = Arc::new(AppState {
         db: db_export.clone(),
+        read_db: crate::ReadDbPool::single_shared(db_export.clone()),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: true,
@@ -19767,6 +19797,7 @@ async fn me_export_waits_for_concurrent_write_transaction() {
 
     let shared_state = Arc::new(AppState {
         db: Arc::clone(&db),
+        read_db: crate::ReadDbPool::single_shared(Arc::clone(&db)),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: true,
@@ -21650,6 +21681,7 @@ async fn test_auth_verify_clears_db_revocation_before_restart() {
         ));
     let state = Arc::new(AppState {
         db: Arc::clone(&db),
+        read_db: crate::ReadDbPool::single_shared(Arc::clone(&db)),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: true,

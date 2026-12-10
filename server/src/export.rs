@@ -8,7 +8,7 @@ use libsql::Connection;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-use crate::{AppError, AppState, AuthClaims, begin_write_tx};
+use crate::{AppError, AppState, AuthClaims, begin_read_tx};
 
 // ---------------------------------------------------------------------------
 // R5-04: データ主体による自身のデータのエクスポート（GET /me/export）
@@ -559,30 +559,22 @@ pub async fn me_export(
 ) -> Result<Response, AppError> {
     let sub = claims.sub.as_str();
 
-    // 12 表の読み取りを単一のトランザクション（libsql の
-    // `Connection::transaction()` = BEGIN DEFERRED）で包む。読み取り専用でも
-    // 共有 Connection は同時に 1 つの BEGIN しか保持できないため、
-    // 書き込みと同じ write_lock を取得して BEGIN を直列化する。
-    // これによりアップロード等の書き込みトランザクションと並行しても
-    // "cannot start a transaction within a transaction" による 500 にならず、
-    // 書き込み完了を待ってからエクスポートが開始される。
-    // ガードは tx より後にドロップされるため、コミット／ロールバック完了まで
-    // ロックが保持される。
-    let (_write_guard, tx) = begin_write_tx(&state.db).await?;
+    // 12 表の読み取りを単一のトランザクション（BEGIN DEFERRED）で包む。
+    // 読取プール接続で開始するため、書き込み側の write_lock を占有せず、
+    // WAL 下では書き込みトランザクション実行中でもコミット済みスナップショット
+    // をそのまま読める（未コミット行は見えない）。
+    // 書き込み接続を共用する構成（in-memory テスト）では begin_read_tx が
+    // 従来どおり write_lock 配下で開始し、書き込み完了を待ってから始まる。
+    let tx = begin_read_tx(&state).await?;
 
     // トランザクション開始直後の時刻をメタデータとし、各テーブル読取時刻とのずれを防ぐ。
     let generated_at = chrono::Utc::now().to_rfc3339();
     let export = collect_export_snapshot(&tx, sub, generated_at).await?;
 
     // 読み取りのみだが明示的にコミットしてトランザクションを終了する。
-    // 途中のクエリがエラーを返して `?` で早期 return した場合、
-    // libsql::Transaction の Drop が内側の local::Transaction
-    // （DropBehavior::Rollback）を破棄し、ROLLBACK が実行される。
-    // tx の終了後に _write_guard がドロップされ write_lock が解放されるため、
-    // 中途半端なトランザクションや共有ロックは残らない。
-    tx.commit()
-        .await
-        .map_err(|e| AppError::Internal(format!("Transaction commit failed: {}", e)))?;
+    // 途中のクエリがエラーを返して `?` で早期 return した場合は Drop が ROLLBACK し、
+    // checkout ガードと（共用時）write_lock も解放される。
+    tx.commit().await?;
 
     let mut response = Json(export).into_response();
     let headers = response.headers_mut();
