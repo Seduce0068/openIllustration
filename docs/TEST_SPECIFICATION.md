@@ -413,7 +413,7 @@ R5-04 の12表エクスポートを単一時点のスナップショットにす
 | --- | --- |
 | `test_expired_bind_waits_for_write_transaction` | 期限切れ注文の bind は外部ライターの `write_lock` / BEGIN 保持中は完了せず、解放後に EXPIRED 更新をコミットして400を返す。EXPIRED 更新を tx 外の `db.execute` に戻す mutation で失敗 |
 | `test_expired_verify_waits_for_write_transaction` | 期限切れ注文の verify も同様に待ち、解放後に400と EXPIRED 更新を返す |
-| `test_fixed_receiving_address_parallel_orders_all_saved` | `PAYMENT_RECEIVING_XPRV` 未設定（固定受取アドレス）で並行注文が全件成功し、全注文が保存される（`derivation_index` は NULL のまま） |
+| `test_fixed_receiving_address_parallel_orders_all_saved` | `PAYMENT_RECEIVING_XPUB` 未設定（固定受取アドレス）で並行注文が全件成功し、全注文が保存される（`derivation_index` は NULL のまま） |
 | `test_fixed_address_order_waits_for_write_transaction` | 固定アドレス分岐の INSERT も HD 分岐と同じく `write_lock` 経由。ロック保持中は完了せず、解放後に成功する。`insert_payment_order(&state.db, ...)` に戻す mutation で失敗 |
 | `test_payment_verify_rechecks_expiry_after_verification` | verifier が `expires_at` を過去へ書き換えても、CAS 前に tx 内の最新値で再判定し、EXPIRED＋400を返す。FINALIZED へ進まず `tx_hash` / `confirmations` も書き込まれない。再判定を外す mutation で失敗 |
 
@@ -746,10 +746,11 @@ DB 接続3 CLI（`backup_db` / `sign_audit_export` / `verify_audit_log`）は暗
 
 `JWT_RSA_PRIVATE_KEY_PEM` / `JWT_SECRET` / `JWT_RSA_VERIFICATION_KEYS` と
 `IPFS_GATEWAYS` / `IPFS_TIMEOUT_SECS` / `IPFS_MAX_ATTEMPTS` /
-`PAYMENT_RECEIVING_ADDRESS` / `PAYMENT_RECEIVING_XPRV` も
+`PAYMENT_RECEIVING_ADDRESS` / `PAYMENT_RECEIVING_XPUB` も
 `common::env::read_env` で読み、共有分類関数 `env_value_for_use` が
 「未設定 / 非 UTF-8 の固定文言警告 / 有効な UTF-8」を返す。
-`run()` は JWT の非 UTF-8 を起動拒否、IPFS / 決済の非 UTF-8 を固定文言警告へ倒し、
+`run()` は JWT と決済 xpub（`PAYMENT_RECEIVING_XPUB` の非 UTF-8・不正値・xprv 注入時）の
+起動を拒否し、IPFS の非 UTF-8 を固定文言警告へ倒し、
 `doctor` は `common::env::classify(lookup(..))` で同じ分類を共有する。
 新規テスト関数は追加せず、既存アサーション内で契約を確認する（tests156 不変）。
 

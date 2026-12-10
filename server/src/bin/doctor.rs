@@ -9,8 +9,8 @@ use server::{
     max_concurrent_requests, mock_auth_with_production_config_error, moderation_finalize_interval,
     oidc_http_timeout, policy_utc_offset_hours, production_allowed_origins_error,
     production_audit_expect_root_error, production_config_errors, rate_limit_per_min,
-    request_timeout_secs_from_env, resolve_bind_addr, validate_jwt_secret,
-    validate_oidc_config_with,
+    receiving_xpub_startup_error, request_timeout_secs_from_env, resolve_bind_addr,
+    validate_jwt_secret, validate_oidc_config_with,
 };
 
 fn print_help() {
@@ -236,12 +236,21 @@ where
         "IPFS_TIMEOUT_SECS",
         "IPFS_MAX_ATTEMPTS",
         "PAYMENT_RECEIVING_ADDRESS",
+        "PAYMENT_RECEIVING_XPUB",
         "PAYMENT_RECEIVING_XPRV",
     ] {
         let value = common::env::classify(lookup(name));
         if let Some(warning) = env_value_for_use(name, &value).1 {
             production.push(warning);
         }
+    }
+    // 決済 HD 派生の起動時 fail-closed（旧 PAYMENT_RECEIVING_XPRV の設定・xprv 注入・
+    // 不正な xpub）を run() と同じ共有判定で警告化する。値は出力せず、check23 は維持する。
+    if let Some(error) = receiving_xpub_startup_error(
+        &common::env::classify(lookup("PAYMENT_RECEIVING_XPUB")),
+        &common::env::classify(lookup("PAYMENT_RECEIVING_XPRV")),
+    ) {
+        production.push(error.to_string());
     }
     // DATABASE_TOKEN の非 UTF-8 は run() と同じ database_token_from_env_value の判定で
     // 固定文言の警告へ倒す（値・生バイトはエコーしない）。run() は mock 有効時も
