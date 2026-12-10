@@ -241,6 +241,12 @@ cron を選ぶ場合は `systemctl disable --now openillustration-backup.timer` 
 同じファイルへ `AUDIT_EXPECT_ROOT=<別経路保存の Merkle root>` も設定する
 （root は非機微な hex だが、本番では必須）。
 
+systemd 配置では両 backup unit とも `ProtectHome=true` のため、`~/.gnupg` の
+既定鍵リングは見えなくなる。鍵リングはホーム外へ移し、`backup.env` へ
+`GNUPGHOME=/var/lib/openillustration/.gnupg`（権限 0700）を明示すること。
+この設定は systemd unit 経由でのみ効く（cron ラッパーは `GNUPGHOME` を
+allowlist 外として引き継がないため、cron 配置時は従来どおり既定鍵リングを使う）。
+
 アラートの通知先は `ALERT_CMD`（失敗通知コマンド）または cron の `MAILTO` で設定する。
 `SyslogIdentifier` は journald の検索タグであり通知先ではない（変更しても通知は飛ばない）。
 cron テンプレートの `MAILTO=__SET_ME__` は配置前に実際の宛先へ差し替えること。
