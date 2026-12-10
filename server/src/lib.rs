@@ -262,6 +262,14 @@ async fn reject_oversized_body(
     next.run(request).await
 }
 
+/// レート制限キーの最大エントリ数。超過時は古いキーを掃除し、それでも
+/// 上限を下回らなければ新規・既存によらず拒否する（fail-closed）。
+pub const MAX_RATE_LIMIT_KEYS: usize = 10_000;
+
+/// レート制限キーの独立 sweep 周期。`MODERATION_FINALIZE_INTERVAL_SECS`
+/// （bulk の確定・purge 用、最大 3600 秒）には依存させない。
+pub const RATE_LIMIT_SWEEP_INTERVAL: Duration = Duration::from_secs(60);
+
 /// IP 単位のレート制限（GCRA）と同時実行上限の状態。
 /// 開発用モック認証時は `None` とし、テストからは `Some` を注入できる。
 pub struct RateLimitState {
@@ -271,6 +279,25 @@ pub struct RateLimitState {
         governor::clock::DefaultClock,
     >,
     pub concurrency: Arc<tokio::sync::Semaphore>,
+    /// `limiter` が保持できるキーの上限（[`MAX_RATE_LIMIT_KEYS`]）。
+    pub max_keys: usize,
+}
+
+impl RateLimitState {
+    pub fn new(
+        limiter: governor::RateLimiter<
+            String,
+            governor::state::keyed::DefaultKeyedStateStore<String>,
+            governor::clock::DefaultClock,
+        >,
+        concurrency_permits: usize,
+    ) -> Self {
+        Self {
+            limiter,
+            concurrency: Arc::new(tokio::sync::Semaphore::new(concurrency_permits)),
+            max_keys: MAX_RATE_LIMIT_KEYS,
+        }
+    }
 }
 
 /// 数値系 env の受理範囲。起動時警告（`numeric_env_value_in_range`）と実パーサが
@@ -406,12 +433,44 @@ pub struct Metrics {
 /// `X-Forwarded-For` を解決して extensions に格納したクライアント IP を優先する。
 /// 未設定時は接続元ピアを使う（network が動かない経路のフォールバック）。
 fn rate_limit_key(peer: std::net::IpAddr, request: &axum::extract::Request) -> String {
-    request
+    let ip = request
         .extensions()
         .get::<std::net::IpAddr>()
         .copied()
-        .unwrap_or(peer)
-        .to_string()
+        .unwrap_or(peer);
+    rate_limit_key_for_ip(ip)
+}
+
+/// IPv6 は /64 プレフィックスへマスクしてキーを作る。
+///
+/// /128 のままでは、同一 /64 を割り当てられたクライアントが末尾を
+/// 回転させるだけで新しいバケットを無制限に得られる（レート制限
+/// バイパス）うえ、キーマップが単調に増え続ける。/64 は ISP 等の
+/// 標準割当て単位であり、同一加入者内でのサフィックス回転を無効化
+/// する。トレードオフとして同一 /64 の正当な複数クライアントは
+/// バケットを共有する。IPv4 は従来どおり /32 文字列とする。
+/// mapped / compatible 形式は IPv4 へ正規化してから判定する。
+fn rate_limit_key_for_ip(ip: std::net::IpAddr) -> String {
+    match network::canonical_ip(ip) {
+        std::net::IpAddr::V6(v6) => {
+            const IPV6_RATE_LIMIT_KEY_MASK: u128 = u128::MAX << 64;
+            std::net::IpAddr::V6(std::net::Ipv6Addr::from(
+                u128::from(v6) & IPV6_RATE_LIMIT_KEY_MASK,
+            ))
+            .to_string()
+        }
+        v4 => v4.to_string(),
+    }
+}
+
+/// キー数が上限以上なら古いキーを掃除し、それでも上限を下回らなければ
+/// `true`（拒否）を返す。キー値そのものはログ・メトリクスへ出さない。
+fn rate_limit_key_cap_exceeded(limit: &RateLimitState, metrics: &Metrics) -> bool {
+    if limit.limiter.len() < limit.max_keys {
+        return false;
+    }
+    sweep_rate_limiter_keys(Some(limit), metrics);
+    limit.limiter.len() >= limit.max_keys
 }
 
 /// IP 単位のレート制限と同時実行上限を適用するミドルウェア。
@@ -432,6 +491,13 @@ async fn rate_limit_middleware(
     let path = request.uri().path();
     if matches!(path, "/health" | "/ready" | "/metrics") {
         return next.run(request).await;
+    }
+    if rate_limit_key_cap_exceeded(limit, &state.metrics) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({ "error": "rate limit exceeded" })),
+        )
+            .into_response();
     }
     if limit
         .limiter
@@ -2336,12 +2402,10 @@ pub async fn run() -> anyhow::Result<()> {
             NonZeroU32::new(per_min)
                 .unwrap_or_else(|| unreachable!("rate_limit_per_min returns a positive value")),
         );
-        Some(Arc::new(RateLimitState {
-            limiter: governor::RateLimiter::keyed(quota),
-            concurrency: Arc::new(tokio::sync::Semaphore::new(max_concurrent_requests(
-                concurrency_input,
-            ))),
-        }))
+        Some(Arc::new(RateLimitState::new(
+            governor::RateLimiter::keyed(quota),
+            max_concurrent_requests(concurrency_input),
+        )))
     };
 
     let oidc_timeout_env = common::env::read_env("OIDC_HTTP_TIMEOUT_SECS");
@@ -2430,6 +2494,14 @@ pub async fn run() -> anyhow::Result<()> {
     tracing::info!("openIllustration Backend listening on {}", addr);
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(());
+    // レート制限キーの sweep は finalize 周期に依存させない独立タスクで回す
+    // （finalize が最大 3600 秒へ延びてもキー回収は RATE_LIMIT_SWEEP_INTERVAL）。
+    let rate_limit_sweeper = tokio::spawn(run_rate_limit_sweeper(
+        worker_rate_limit.clone(),
+        Arc::clone(&shutdown_metrics),
+        shutdown_rx.clone(),
+        RATE_LIMIT_SWEEP_INTERVAL,
+    ));
     let finalizer = tokio::spawn(run_moderation_finalizer_with_cleanup(
         worker_db,
         worker_oidc,
@@ -2482,6 +2554,12 @@ pub async fn run() -> anyhow::Result<()> {
             shutdown_metrics
                 .finalizer_failures
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    match rate_limit_sweeper.await {
+        Ok(()) => {}
+        Err(error) => {
+            tracing::error!("Rate limit sweeper task failed: {}", error);
         }
     }
     // ロックファイルを削除して次の起動を許可する。
@@ -3238,6 +3316,12 @@ fn sweep_rate_limiter_keys(rate_limit: Option<&RateLimitState>, metrics: &Metric
     };
     limit.limiter.retain_recent();
     limit.limiter.shrink_to_fit();
+    if limit.limiter.len() >= limit.max_keys {
+        tracing::warn!(
+            "Rate limiter key count at or above cap {} after sweep; rejecting new checks until keys expire",
+            limit.max_keys
+        );
+    }
     metrics.rate_limiter_keys.store(
         limit.limiter.len() as u64,
         std::sync::atomic::Ordering::Relaxed,
@@ -3245,6 +3329,30 @@ fn sweep_rate_limiter_keys(rate_limit: Option<&RateLimitState>, metrics: &Metric
     metrics
         .rate_limiter_sweeps
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// レート制限キー sweep 専用タスク。finalize 周期とは独立に
+/// `interval` ごとに回収する。停止シグナルで終了する。
+async fn run_rate_limit_sweeper(
+    rate_limit: Option<Arc<RateLimitState>>,
+    metrics: Arc<Metrics>,
+    mut shutdown: tokio::sync::watch::Receiver<()>,
+    interval: Duration,
+) {
+    let mut ticker = tokio::time::interval(interval);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    ticker.tick().await; // 起動直後の即時 tick は消費する
+    loop {
+        tokio::select! {
+            _ = ticker.tick() => {
+                sweep_rate_limiter_keys(rate_limit.as_deref(), metrics.as_ref());
+            }
+            _ = shutdown.changed() => {
+                tracing::info!("Rate limit sweeper stopped");
+                break;
+            }
+        }
+    }
 }
 
 /// 起動中に動作する自動確定ワーカー。停止シグナルで終了する。
