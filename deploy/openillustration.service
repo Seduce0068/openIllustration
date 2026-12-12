@@ -25,7 +25,8 @@ Environment=MIGRATIONS_DIR=/opt/openIllustration/migrations
 # 構造化ログ（1行1 JSON）を既定にする。EnvironmentFile= より前に置くため、
 # server.env の LOG_FORMAT= で上書きできる（出現順に後勝ちでマージされる）。
 Environment=LOG_FORMAT=json
-# 秘密情報（JWT_SECRET / PINATA_JWT / 決済鍵 等）は環境ファイルからのみ注入する。
+# 秘密情報（JWT_SECRET / PINATA_JWT 等）と決済設定は環境ファイルからのみ注入する。
+# 決済の受取鍵は秘密拡張鍵ではなくアカウント階層 xpub（PAYMENT_RECEIVING_XPUB）で渡す。
 # 配置前に /etc/openillustration/server.env が所有者 openillustration・権限 0600
 # であることを確認すること（0600 必須。緩い権限では配置しない）。
 # systemd は Environment= / EnvironmentFile= を出現順に後勝ちでマージする。

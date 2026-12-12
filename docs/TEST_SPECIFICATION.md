@@ -413,7 +413,7 @@ R5-04 の12表エクスポートを単一時点のスナップショットにす
 | --- | --- |
 | `test_expired_bind_waits_for_write_transaction` | 期限切れ注文の bind は外部ライターの `write_lock` / BEGIN 保持中は完了せず、解放後に EXPIRED 更新をコミットして400を返す。EXPIRED 更新を tx 外の `db.execute` に戻す mutation で失敗 |
 | `test_expired_verify_waits_for_write_transaction` | 期限切れ注文の verify も同様に待ち、解放後に400と EXPIRED 更新を返す |
-| `test_fixed_receiving_address_parallel_orders_all_saved` | `PAYMENT_RECEIVING_XPRV` 未設定（固定受取アドレス）で並行注文が全件成功し、全注文が保存される（`derivation_index` は NULL のまま） |
+| `test_fixed_receiving_address_parallel_orders_all_saved` | `PAYMENT_RECEIVING_XPUB` 未設定（固定受取アドレス）で並行注文が全件成功し、全注文が保存される（`derivation_index` は NULL のまま） |
 | `test_fixed_address_order_waits_for_write_transaction` | 固定アドレス分岐の INSERT も HD 分岐と同じく `write_lock` 経由。ロック保持中は完了せず、解放後に成功する。`insert_payment_order(&state.db, ...)` に戻す mutation で失敗 |
 | `test_payment_verify_rechecks_expiry_after_verification` | verifier が `expires_at` を過去へ書き換えても、CAS 前に tx 内の最新値で再判定し、EXPIRED＋400を返す。FINALIZED へ進まず `tx_hash` / `confirmations` も書き込まれない。再判定を外す mutation で失敗 |
 
@@ -746,10 +746,11 @@ DB 接続3 CLI（`backup_db` / `sign_audit_export` / `verify_audit_log`）は暗
 
 `JWT_RSA_PRIVATE_KEY_PEM` / `JWT_SECRET` / `JWT_RSA_VERIFICATION_KEYS` と
 `IPFS_GATEWAYS` / `IPFS_TIMEOUT_SECS` / `IPFS_MAX_ATTEMPTS` /
-`PAYMENT_RECEIVING_ADDRESS` / `PAYMENT_RECEIVING_XPRV` も
+`PAYMENT_RECEIVING_ADDRESS` / `PAYMENT_RECEIVING_XPUB` も
 `common::env::read_env` で読み、共有分類関数 `env_value_for_use` が
 「未設定 / 非 UTF-8 の固定文言警告 / 有効な UTF-8」を返す。
-`run()` は JWT の非 UTF-8 を起動拒否、IPFS / 決済の非 UTF-8 を固定文言警告へ倒し、
+`run()` は JWT と決済 xpub（`PAYMENT_RECEIVING_XPUB` の非 UTF-8・不正値・xprv 注入時）の
+起動を拒否し、IPFS の非 UTF-8 を固定文言警告へ倒し、
 `doctor` は `common::env::classify(lookup(..))` で同じ分類を共有する。
 新規テスト関数は追加せず、既存アサーション内で契約を確認する（tests156 不変）。
 
@@ -831,7 +832,7 @@ stop→wrapper→start を併設してから有効化し、配置後に手動1�
 | `trusted_forwarded_header_with_invalid_entry_is_rejected`（network.rs） | 不正 IP・空エントリが1つでもあれば None（fail-closed） |
 | `ipv4_compatible_form_is_canonicalized_to_ipv4`（network.rs） | `::192.0.2.1` は `192.0.2.1` へ正規化。`::` / `::1` / `2001:db8::1` は IPv6 を維持 |
 | `evaluate_access_rejects_ipv4_compatible_form`（network.rs） | ピア・XFF・上書き型 XFF 末尾の compatible 形式を `Ipv4Forbidden` で拒否 |
-| `test_trusted_proxy_append_style_xff_uses_original_client`（tests.rs） | 追記型で IPv4 クライアントを採用し 403（末尾ピア採用の回帰を検出） |
+| `test_trusted_proxy_append_style_xff_uses_rightmost_untrusted_client`（tests.rs） | 追記型で先頭 IPv6 偽装を無視し最右端の非信頼 IPv4 クライアントを採用して 403（最左端採用の回帰を検出） |
 | `test_trusted_proxy_overwrite_style_xff_uses_last_entry`（tests.rs） | 上書き型は末尾の IPv6 を採用し 200 |
 | `test_untrusted_proxy_ignores_multi_value_xff`（tests.rs） | 信頼プロキシ外は複数値 XFF を無視しピアで 200 |
 | `test_ipv4_compatible_peer_is_rejected`（tests.rs） | `::192.0.2.1` ピアを 403 で拒否 |
