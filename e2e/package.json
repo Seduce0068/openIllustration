@@ -17,9 +17,9 @@
     "node": ">=22.12"
   },
   "devDependencies": {
-    "@playwright/test": "^1.65.2",
-    "@types/node": "^26.6.11",
-    "playwright": "^1.65.2",
+    "@playwright/test": "^1.66.0",
+    "@types/node": "^26.6.12",
+    "playwright": "^1.66.0",
     "typescript": "^7.0.2",
     "@axe-core/playwright": "^4.14.1"
   }
