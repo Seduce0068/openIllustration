@@ -241,6 +241,12 @@ cron を選ぶ場合は `systemctl disable --now openillustration-backup.timer` 
 同じファイルへ `AUDIT_EXPECT_ROOT=<別経路保存の Merkle root>` も設定する
 （root は非機微な hex だが、本番では必須）。
 
+systemd 配置では両 backup unit とも `ProtectHome=true` のため、`~/.gnupg` の
+既定鍵リングは見えなくなる。鍵リングはホーム外へ移し、`backup.env` へ
+`GNUPGHOME=/var/lib/openillustration/.gnupg`（権限 0700）を明示すること。
+この設定は systemd unit 経由でのみ効く（cron ラッパーは `GNUPGHOME` を
+allowlist 外として引き継がないため、cron 配置時は従来どおり既定鍵リングを使う）。
+
 アラートの通知先は `ALERT_CMD`（失敗通知コマンド）または cron の `MAILTO` で設定する。
 `SyslogIdentifier` は journald の検索タグであり通知先ではない（変更しても通知は飛ばない）。
 cron テンプレートの `MAILTO=__SET_ME__` は配置前に実際の宛先へ差し替えること。
@@ -372,7 +378,9 @@ systemd 版ではタイマーが窓 unit を起動し、次の順で実行する
 `[Service] Environment=APP_UNIT=<実 unit 名>` を上書き）。`+` 接頭辞は systemd が
 `User=` / `Group=` を無視して当該コマンドを root で実行するものであり、`sudoers` / `polkit`
 での権限付与は不要。`backup-rotate.sh` 自体は `User=openillustration` で実行され、
-成果物の所有者は従来どおり維持される。
+成果物の所有者は従来どおり維持される。窓 unit には `ProtectSystem=strict` 等の
+名前空間系サンドボックスを適用済みだが、`CapabilityBoundingSet=` は
+root の `+systemctl` 経路を壊さないため意図的に制限していない。
 
 ```bash
 echo "== 窓 unit とタイマーの状態確認 =="
@@ -410,6 +418,10 @@ systemctl list-timers openillustration-backup.timer
 `backup.env` の `DATABASE_URL` は `server.env` と同じ絶対 `file:` パスへ同期させること
 （unit/cron には既定値をハードコードしていないため、未設定なら起動前に失敗する）
 （サーバー側の `MIGRATIONS_DIR` override 実装と合わせて有効化）。
+アプリ unit は `ProtectSystem=strict` で書込み先を
+`ReadWritePaths=/var/lib/openillustration` に限るため、配置前に同ディレクトリを
+`openillustration` 所有で用意すること（`DATABASE_URL` を変える場合は drop-in で追随）。
+既定ログは `Environment=LOG_FORMAT=json`（`server.env` で上書き可能）。
 
 - 停止待ち時間の契約: window unit の `TimeoutStartSec=1800` は自 unit の Exec にしかかからず、
   `ExecStartPre` の `systemctl stop` が待つアプリ unit の `TimeoutStopSec` は別値。

@@ -44,3 +44,24 @@ UMask=0077
 # SyslogIdentifier は journald の検索タグ（通知先ではない）。変更しても通知は飛ばない。
 # 失敗の検知・通知は ALERT_CMD / cron の MAILTO で設定する。
 SyslogIdentifier=openillustration-backup
+# サンドボックス強化（アプリ unit と同等）。ProtectSystem=strict では
+# BACKUP_DIR（tmp_dir も同配下に作られる）と、読込元 DB
+# （file:/var/lib/openillustration/local.db が既定。VACUUM INTO の元 DB を
+# 開く際の WAL 復旧を含む）だけを ReadWritePaths で開く。
+# BACKUP_DIR / DATABASE_URL を変えた場合は drop-in で追随すること。
+# INVARIANT: ProtectHome=true では ~/.gnupg（$HOME 配下の既定鍵リング）が
+# 不可視になり、鍵検索・署名鍵参照・lockfile 書込みが壊れる。鍵リングは
+# ホーム外へ置き、backup.env で GNUPGHOME=/var/lib/openillustration/.gnupg
+# （0700、所有者 openillustration）のように明示すること（上記 ReadWritePaths が
+# 書込み先を兼ねる）。配置前に両ディレクトリと鍵リングを用意すること。
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true
+CapabilityBoundingSet=
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+ReadWritePaths=/var/backups/openillustration /var/lib/openillustration

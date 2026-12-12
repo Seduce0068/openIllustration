@@ -20008,7 +20008,7 @@ async fn wal_read_endpoints_progress_during_uncommitted_write_tx() {
         ipfs_timeout: Duration::from_secs(5),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
