@@ -191,6 +191,7 @@ async fn setup_app_with_options(
 
     let shared_state = Arc::new(AppState {
         db: db.clone(),
+        read_db: crate::ReadDbPool::single_shared(db.clone()),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth,
@@ -198,7 +199,7 @@ async fn setup_app_with_options(
         ipfs_timeout,
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -243,6 +244,7 @@ async fn setup_app_with_jwt_keys(
 
     let shared_state = Arc::new(AppState {
         db: db.clone(),
+        read_db: crate::ReadDbPool::single_shared(db.clone()),
         http_client: test_http_client(),
         jwt_keys,
         allow_mock_auth: false,
@@ -250,7 +252,7 @@ async fn setup_app_with_jwt_keys(
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -387,6 +389,7 @@ async fn setup_app_with_payments(
 
     let shared_state = Arc::new(AppState {
         db: db.clone(),
+        read_db: crate::ReadDbPool::single_shared(db.clone()),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: true,
@@ -394,7 +397,7 @@ async fn setup_app_with_payments(
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: Some(receiving_address.to_string()),
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: Some(verifier),
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -413,7 +416,22 @@ async fn setup_app_with_payments(
     (router, db)
 }
 
-async fn setup_app_with_hd_payments(xprv: &str) -> (Router, Arc<libsql::Connection>) {
+/// テスト専用: BIP32 公式テストベクタ 1（シード 000102…0f）のマスター鍵から
+/// `m/44'/60'/0'/0` のアカウント xpub を導く。
+/// これは公開テストベクタであり実在の秘密鍵ではない（テストに実鍵を持ち込まない）。
+fn test_hd_account_xpub() -> String {
+    use coins_bip32::xkeys::XPriv;
+
+    let root: XPriv = "xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi"
+        .parse()
+        .expect("public BIP32 test vector master key parses");
+    root.derive_path("m/44'/60'/0'/0")
+        .expect("public test vector account derivation succeeds")
+        .verify_key()
+        .to_base58()
+}
+
+async fn setup_app_with_hd_payments(xpub: &str) -> (Router, Arc<libsql::Connection>) {
     let db = Arc::new(
         Builder::new_local(":memory:")
             .build()
@@ -436,6 +454,7 @@ async fn setup_app_with_hd_payments(xprv: &str) -> (Router, Arc<libsql::Connecti
 
     let shared_state = Arc::new(AppState {
         db: db.clone(),
+        read_db: crate::ReadDbPool::single_shared(db.clone()),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: true,
@@ -443,7 +462,7 @@ async fn setup_app_with_hd_payments(xprv: &str) -> (Router, Arc<libsql::Connecti
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: Some(xprv.to_string()),
+        payment_receiving_xpub: Some(xpub.to_string()),
         payment_verifier: None,
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -789,6 +808,7 @@ async fn setup_app_with_oidc_age_policy_and_cookie_secure(
 
     let shared_state = Arc::new(AppState {
         db: db.clone(),
+        read_db: crate::ReadDbPool::single_shared(db.clone()),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: false,
@@ -796,7 +816,7 @@ async fn setup_app_with_oidc_age_policy_and_cookie_secure(
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: Some(oidc.clone()),
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -1114,6 +1134,7 @@ async fn test_rate_limit_ignores_preflight() {
     );
     init_schema(&db).await;
     let state = Arc::new(AppState {
+        read_db: crate::ReadDbPool::single_shared(db.clone()),
         db,
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
@@ -1122,7 +1143,7 @@ async fn test_rate_limit_ignores_preflight() {
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -1132,12 +1153,11 @@ async fn test_rate_limit_ignores_preflight() {
         shutting_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         metrics: Arc::new(crate::Metrics::default()),
         expose_internal_errors: false,
-        rate_limit: Some(Arc::new(crate::RateLimitState {
-            limiter: governor::RateLimiter::keyed(governor::Quota::per_minute(
-                NonZeroU32::new(1).unwrap(),
-            )),
-            concurrency: Arc::new(tokio::sync::Semaphore::new(16)),
-        })),
+        rate_limit: Some(Arc::new(crate::RateLimitState::new(
+            governor::RateLimiter::keyed(governor::Quota::per_minute(NonZeroU32::new(1).unwrap())),
+            16,
+            16,
+        ))),
         pinata_jwt: None,
         allowed_origins: vec![],
     });
@@ -1182,6 +1202,7 @@ async fn test_rate_limit_rejects_excess_requests() {
     );
     init_schema(&db).await;
     let state = Arc::new(AppState {
+        read_db: crate::ReadDbPool::single_shared(db.clone()),
         db,
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
@@ -1190,7 +1211,7 @@ async fn test_rate_limit_rejects_excess_requests() {
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -1200,12 +1221,11 @@ async fn test_rate_limit_rejects_excess_requests() {
         shutting_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         metrics: Arc::new(crate::Metrics::default()),
         expose_internal_errors: false,
-        rate_limit: Some(Arc::new(crate::RateLimitState {
-            limiter: governor::RateLimiter::keyed(governor::Quota::per_minute(
-                NonZeroU32::new(2).unwrap(),
-            )),
-            concurrency: Arc::new(tokio::sync::Semaphore::new(16)),
-        })),
+        rate_limit: Some(Arc::new(crate::RateLimitState::new(
+            governor::RateLimiter::keyed(governor::Quota::per_minute(NonZeroU32::new(2).unwrap())),
+            16,
+            16,
+        ))),
         pinata_jwt: None,
         allowed_origins: vec![],
     });
@@ -1251,7 +1271,8 @@ async fn test_rate_limit_rejects_excess_requests() {
 
 const RATE_LIMIT_PROXY: IpAddr = IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1));
 const RATE_LIMIT_CLIENT_A: IpAddr = IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0xa));
-const RATE_LIMIT_CLIENT_B: IpAddr = IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0xb));
+// B は A と異なる /64 に置く（同一 /64 では /64 マスクにより同一バケットになる）。
+const RATE_LIMIT_CLIENT_B: IpAddr = IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 1, 0, 0, 0, 0xb));
 const RATE_LIMIT_UNTRUSTED_PEER: IpAddr =
     IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 9));
 
@@ -1298,9 +1319,19 @@ async fn rate_limit_test_state(per_minute: u32) -> Arc<AppState> {
 }
 
 /// 同時実行上限を明示してレート制限テスト用の状態を作る。
+/// 従来ヘルパ互換として API / 外部取得の両プールを同値にする。
 async fn rate_limit_test_state_with_concurrency(
     per_minute: u32,
     concurrency: usize,
+) -> Arc<AppState> {
+    rate_limit_test_state_with_pools(per_minute, concurrency, concurrency).await
+}
+
+/// API 系と外部取得系の同時実行上限を別々に明示するテスト用状態。
+async fn rate_limit_test_state_with_pools(
+    per_minute: u32,
+    api_concurrency: usize,
+    external_concurrency: usize,
 ) -> Arc<AppState> {
     use std::num::NonZeroU32;
     let db = Arc::new(
@@ -1313,6 +1344,7 @@ async fn rate_limit_test_state_with_concurrency(
     );
     init_schema(&db).await;
     Arc::new(AppState {
+        read_db: crate::ReadDbPool::single_shared(db.clone()),
         db,
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
@@ -1321,7 +1353,7 @@ async fn rate_limit_test_state_with_concurrency(
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -1331,12 +1363,13 @@ async fn rate_limit_test_state_with_concurrency(
         shutting_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         metrics: Arc::new(crate::Metrics::default()),
         expose_internal_errors: false,
-        rate_limit: Some(Arc::new(crate::RateLimitState {
-            limiter: governor::RateLimiter::keyed(governor::Quota::per_minute(
+        rate_limit: Some(Arc::new(crate::RateLimitState::new(
+            governor::RateLimiter::keyed(governor::Quota::per_minute(
                 NonZeroU32::new(per_minute).unwrap(),
             )),
-            concurrency: Arc::new(tokio::sync::Semaphore::new(concurrency)),
-        })),
+            api_concurrency,
+            external_concurrency,
+        ))),
         pinata_jwt: None,
         allowed_origins: vec![],
     })
@@ -1356,12 +1389,94 @@ async fn rate_limit_request(app: Router, peer: IpAddr, forwarded: Option<IpAddr>
 /// レート制限キーは extensions の解決済み IP を優先し、無ければピアを使う。
 #[test]
 fn test_rate_limit_key_prefers_resolved_client_ip() {
-    let peer = test_ipv6_peer();
-    let resolved: IpAddr = "2001:db8::a".parse().unwrap();
+    // peer と解決済み IP は異なる /64 に置き、マスク後も区別できるようにする。
+    let peer: IpAddr = "2001:db8:1::9".parse().unwrap();
+    let resolved: IpAddr = "2001:db8:2::a".parse().unwrap();
     let mut req = Request::get("/no-such-path").body(Body::empty()).unwrap();
-    assert_eq!(crate::rate_limit_key(peer, &req), peer.to_string());
+    assert_eq!(crate::rate_limit_key(peer, &req), "2001:db8:1::");
     req.extensions_mut().insert(resolved);
-    assert_eq!(crate::rate_limit_key(peer, &req), resolved.to_string());
+    assert_eq!(crate::rate_limit_key(peer, &req), "2001:db8:2::");
+}
+
+/// IPv6 レート制限キーは /64 へマスクされ、同一 /64 内の末尾回転では
+/// 新しいバケットを得られない（SEC-01 / レート制限バイパス防止）。
+/// IPv4 は /32 のまま、mapped 形式は IPv4 として扱う。
+#[test]
+fn test_rate_limit_key_masks_ipv6_to_slash64() {
+    let a: IpAddr = "2001:db8:abcd:1234::1".parse().unwrap();
+    let b: IpAddr = "2001:db8:abcd:1234:ffff::dead".parse().unwrap();
+    let other_subnet: IpAddr = "2001:db8:abcd:1235::1".parse().unwrap();
+    assert_eq!(crate::rate_limit_key_for_ip(a), "2001:db8:abcd:1234::");
+    assert_eq!(
+        crate::rate_limit_key_for_ip(a),
+        crate::rate_limit_key_for_ip(b),
+        "same /64 must share one bucket regardless of interface identifier rotation"
+    );
+    assert_ne!(
+        crate::rate_limit_key_for_ip(a),
+        crate::rate_limit_key_for_ip(other_subnet),
+        "different /64 must not share a bucket"
+    );
+    assert_eq!(
+        crate::rate_limit_key_for_ip("203.0.113.9".parse().unwrap()),
+        "203.0.113.9"
+    );
+    assert_eq!(
+        crate::rate_limit_key_for_ip("::ffff:203.0.113.9".parse().unwrap()),
+        "203.0.113.9",
+        "IPv4-mapped IPv6 must canonicalize to the IPv4 key, not collapse into ::/64"
+    );
+}
+
+/// キー数が上限に達したら古いキーを掃除しても下回らなければ拒否する。
+#[test]
+fn test_rate_limit_key_cap_rejects_when_full() {
+    use std::num::NonZeroU32;
+    let mut limit = crate::RateLimitState::new(
+        governor::RateLimiter::keyed(governor::Quota::per_minute(NonZeroU32::new(60).unwrap())),
+        16,
+        16,
+    );
+    limit.max_keys = 2;
+    let metrics = crate::Metrics::default();
+    assert!(!crate::rate_limit_key_cap_exceeded(&limit, &metrics));
+    // 2 キー分を投入して上限へ達させる（check_key はキーを新規作成する）。
+    let _ = limit.limiter.check_key(&"2001:db8::".to_string());
+    let _ = limit.limiter.check_key(&"2001:db8:1::".to_string());
+    assert!(
+        crate::rate_limit_key_cap_exceeded(&limit, &metrics),
+        "at-cap limiter with only recent keys must report exceeded (fail-closed)"
+    );
+    assert_eq!(metrics.rate_limiter_sweeps.load(Ordering::Relaxed), 1);
+}
+
+/// 独立 sweeper が finalize 周期に依存せず回収回数を進めること。
+#[tokio::test]
+async fn test_rate_limit_sweeper_runs_independently_of_finalizer() {
+    use std::num::NonZeroU32;
+    let metrics = Arc::new(crate::Metrics::default());
+    let rate_limit = Arc::new(crate::RateLimitState::new(
+        governor::RateLimiter::keyed(governor::Quota::per_minute(NonZeroU32::new(60).unwrap())),
+        16,
+        16,
+    ));
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(());
+    let sweeper = tokio::spawn(crate::run_rate_limit_sweeper(
+        Some(rate_limit),
+        Arc::clone(&metrics),
+        shutdown_rx,
+        Duration::from_millis(20),
+    ));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while metrics.rate_limiter_sweeps.load(Ordering::Relaxed) == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("independent sweeper must tick without any finalizer");
+    shutdown_tx.send(()).expect("shutdown signal");
+    sweeper.await.expect("sweeper must stop cleanly");
+    assert_eq!(crate::RATE_LIMIT_SWEEP_INTERVAL, Duration::from_secs(60));
 }
 
 /// 信頼プロキシ配下では XFF 解決済みクライアント IP ごとに独立バケットを持つ。
@@ -1396,6 +1511,59 @@ async fn test_rate_limit_uses_resolved_client_ip_under_trusted_proxy() {
     assert_eq!(
         rate_limit_request(app, RATE_LIMIT_PROXY, Some(RATE_LIMIT_CLIENT_B)).await,
         StatusCode::NOT_FOUND
+    );
+}
+
+/// SEC-01 / レート制限バイパス: 同一 /64 内で末尾を回転させても
+/// バケットは共有され、先頭へ偽 IPv6 を差し込んでも実バケットから
+/// 逃げられない（追記型 XFF の先頭偽装は採用されない）。
+#[tokio::test]
+async fn test_rate_limit_same_slash64_and_spoofed_prefix_share_bucket() {
+    let state = rate_limit_test_state(2).await;
+    let app = Router::new()
+        .fallback(|| async { StatusCode::NOT_FOUND })
+        .layer(axum::middleware::from_fn_with_state(
+            state,
+            crate::rate_limit_middleware,
+        ))
+        .layer(axum::middleware::from_fn(trusted_network_middleware));
+
+    // 実クライアント A（2001:db8::a）のバケットを 2 回で使い切る。
+    assert_eq!(
+        rate_limit_request(app.clone(), RATE_LIMIT_PROXY, Some(RATE_LIMIT_CLIENT_A)).await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        rate_limit_request(app.clone(), RATE_LIMIT_PROXY, Some(RATE_LIMIT_CLIENT_A)).await,
+        StatusCode::NOT_FOUND
+    );
+    // 同一 /64 の別末尾アドレス B'（2001:db8::b = CLIENT_B とは別 /64 の旧値）は
+    // 同じ /64 マスクキーのため 429 になる（末尾回転で逃げられない）。
+    let rotated: IpAddr = "2001:db8::b".parse().unwrap();
+    assert_eq!(
+        rate_limit_request(app.clone(), RATE_LIMIT_PROXY, Some(rotated)).await,
+        StatusCode::TOO_MANY_REQUESTS,
+        "rotating the interface identifier within one /64 must not bypass the limit"
+    );
+
+    // 追記型 XFF の先頭へ偽 IPv6（2001:db8::dead）を差し込んでも、
+    // 解決されるのは最右端の非信頼 IP（実クライアント A）のため 429 のまま。
+    let mut req = Request::get("/no-such-path").body(Body::empty()).unwrap();
+    req.headers_mut().insert(
+        "x-forwarded-for",
+        format!("2001:db8::dead, {RATE_LIMIT_CLIENT_A}, {RATE_LIMIT_PROXY}")
+            .parse::<HeaderValue>()
+            .unwrap(),
+    );
+    let status = app
+        .oneshot(with_peer(req, RATE_LIMIT_PROXY))
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(
+        status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "spoofed leftmost IPv6 must not move the request into a fresh bucket"
     );
 }
 
@@ -1459,7 +1627,7 @@ async fn test_concurrent_request_limit_rejects_second_and_releases_permit() {
 
     let state = rate_limit_test_state_with_concurrency(100, 1).await;
     // permit の取得／返却を直接観測するためのハンドル（layer に渡す前に複製）。
-    let concurrency = Arc::clone(&state.rate_limit.as_ref().unwrap().concurrency);
+    let concurrency = Arc::clone(&state.rate_limit.as_ref().unwrap().api_concurrency);
     let app = Router::new()
         .route(
             "/hold",
@@ -1536,6 +1704,130 @@ async fn test_concurrent_request_limit_rejects_second_and_releases_permit() {
         StatusCode::OK,
         "permit 解放後は再リクエストが通ること"
     );
+}
+
+/// 外部取得系と一般 API の分類: IPFS 取得とピン留めだけが外部プールへ行く。
+#[test]
+fn test_external_fetch_request_classification() {
+    use axum::http::Method;
+    let cid = "bafkreitestcid";
+    assert!(crate::is_external_fetch_request(
+        &Method::GET,
+        &format!("/content/{cid}")
+    ));
+    assert!(crate::is_external_fetch_request(
+        &Method::HEAD,
+        &format!("/content/{cid}")
+    ));
+    assert!(crate::is_external_fetch_request(
+        &Method::POST,
+        "/content/upload"
+    ));
+    // 一般 API 系は外部プールへ行かない。
+    assert!(!crate::is_external_fetch_request(&Method::GET, "/content"));
+    assert!(!crate::is_external_fetch_request(
+        &Method::GET,
+        &format!("/content/{cid}/audit")
+    ));
+    assert!(!crate::is_external_fetch_request(
+        &Method::POST,
+        &format!("/content/{cid}/favorite")
+    ));
+    assert!(!crate::is_external_fetch_request(
+        &Method::POST,
+        &format!("/content/{cid}/support")
+    ));
+    assert!(!crate::is_external_fetch_request(
+        &Method::GET,
+        "/content/upload"
+    ));
+    assert!(!crate::is_external_fetch_request(
+        &Method::GET,
+        "/auth/login"
+    ));
+}
+
+/// セマフォ分離: 外部取得リクエストが permit を保持していても
+/// 一般 API は 429 にならず、外部取得の 2 個目だけが 429 になる。
+#[tokio::test]
+async fn test_external_fetch_permit_does_not_block_api_requests() {
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let handler_entered = Arc::clone(&entered);
+    let handler_release = Arc::clone(&release);
+
+    // API / 外部とも上限 1。レート制限クォータは十分大きく隔離する。
+    let state = rate_limit_test_state_with_pools(100, 1, 1).await;
+    let app = Router::new()
+        .route(
+            "/content/heldcid",
+            axum::routing::get(move || {
+                let entered = Arc::clone(&handler_entered);
+                let release = Arc::clone(&handler_release);
+                async move {
+                    entered.notify_one();
+                    release.notified().await;
+                    StatusCode::OK
+                }
+            }),
+        )
+        .route("/fast", axum::routing::get(|| async { StatusCode::OK }))
+        .layer(axum::middleware::from_fn_with_state(
+            state,
+            crate::rate_limit_middleware,
+        ));
+
+    let peer = test_ipv6_peer();
+    let first = tokio::spawn({
+        let app = app.clone();
+        async move {
+            app.oneshot(with_peer(
+                Request::get("/content/heldcid")
+                    .body(Body::empty())
+                    .unwrap(),
+                peer,
+            ))
+            .await
+            .unwrap()
+            .status()
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(5), entered.notified())
+        .await
+        .expect("外部取得リクエストがハンドラに到達しなかった");
+
+    // 外部プールを占有中でも一般 API は通る（分離の核心）。
+    let api_status = app
+        .clone()
+        .oneshot(with_peer(
+            Request::get("/fast").body(Body::empty()).unwrap(),
+            peer,
+        ))
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(
+        api_status,
+        StatusCode::OK,
+        "held external fetch must not starve the API semaphore pool"
+    );
+
+    // 外部取得の 2 個目は外部プール上限で 429。
+    let second_external = app
+        .clone()
+        .oneshot(with_peer(
+            Request::get("/content/heldcid")
+                .body(Body::empty())
+                .unwrap(),
+            peer,
+        ))
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(second_external, StatusCode::TOO_MANY_REQUESTS);
+
+    release.notify_one();
+    assert_eq!(first.await.unwrap(), StatusCode::OK);
 }
 
 /// R1-17: 信頼属性必須モードでは OIDC callback / refresh を年齢ゲートで拒否する。
@@ -2354,15 +2646,17 @@ async fn test_ipv4_mapped_peer_is_rejected() {
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
 }
 
-/// NET-02: 追記型 XFF（末尾が信頼プロキシ自身）では元のクライアントを採用する。
-/// 末尾のピアを採用する回帰では IPv6 ピアとして許可されてしまうため 403 で検証する。
+/// NET-02: 追記型 XFF では最左端ではなく最右端の非信頼 IP を採用する。
+/// 先頭の IPv6（クライアント偽装可能）を採用する回帰では IPv4 クライアントが
+/// 許可されてしまうため、先頭 IPv6・実クライアント IPv4・末尾ピアの順で
+/// 403 を検証する。
 #[tokio::test]
-async fn test_trusted_proxy_append_style_xff_uses_original_client() {
+async fn test_trusted_proxy_append_style_xff_uses_rightmost_untrusted_client() {
     let app = trusted_network_app();
     let mut req = Request::get("/no-such-path").body(Body::empty()).unwrap();
     req.headers_mut().insert(
         "x-forwarded-for",
-        format!("203.0.113.5, 2001:db8::1234, {RATE_LIMIT_PROXY}")
+        format!("2001:db8::1234, 203.0.113.5, {RATE_LIMIT_PROXY}")
             .parse::<HeaderValue>()
             .unwrap(),
     );
@@ -4940,6 +5234,7 @@ async fn test_vote_consensus_rejects_content() {
 
     let shared_state = Arc::new(AppState {
         db: Arc::new(db.clone()),
+        read_db: crate::ReadDbPool::single_shared(Arc::new(db.clone())),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: true,
@@ -4947,7 +5242,7 @@ async fn test_vote_consensus_rejects_content() {
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -5125,6 +5420,7 @@ async fn test_duplicate_vote_rejected() {
 
     let shared_state = Arc::new(AppState {
         db: Arc::new(db.clone()),
+        read_db: crate::ReadDbPool::single_shared(Arc::new(db.clone())),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: true,
@@ -5132,7 +5428,7 @@ async fn test_duplicate_vote_rejected() {
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -5344,6 +5640,7 @@ async fn test_vote_after_conclusion_rejected() {
 
     let shared_state = Arc::new(AppState {
         db: Arc::new(db.clone()),
+        read_db: crate::ReadDbPool::single_shared(Arc::new(db.clone())),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: true,
@@ -5351,7 +5648,7 @@ async fn test_vote_after_conclusion_rejected() {
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -5429,6 +5726,7 @@ async fn test_vote_for_missing_report_returns_404() {
 
     let shared_state = Arc::new(AppState {
         db: Arc::new(db.clone()),
+        read_db: crate::ReadDbPool::single_shared(Arc::new(db.clone())),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: true,
@@ -5436,7 +5734,7 @@ async fn test_vote_for_missing_report_returns_404() {
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -5520,6 +5818,7 @@ async fn setup_vote_signature_test() -> (Router, libsql::Connection) {
 
     let shared_state = Arc::new(AppState {
         db: Arc::new(db.clone()),
+        read_db: crate::ReadDbPool::single_shared(Arc::new(db.clone())),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: true,
@@ -5527,7 +5826,7 @@ async fn setup_vote_signature_test() -> (Router, libsql::Connection) {
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -5642,6 +5941,7 @@ async fn test_vote_with_invalid_signature_rejected() {
 
     let shared_state = Arc::new(AppState {
         db: Arc::new(db.clone()),
+        read_db: crate::ReadDbPool::single_shared(Arc::new(db.clone())),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: true,
@@ -5649,7 +5949,7 @@ async fn test_vote_with_invalid_signature_rejected() {
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -5824,6 +6124,7 @@ async fn test_vote_with_invalid_payload_rejected() {
 
     let shared_state = Arc::new(AppState {
         db: Arc::new(db.clone()),
+        read_db: crate::ReadDbPool::single_shared(Arc::new(db.clone())),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: true,
@@ -5831,7 +6132,7 @@ async fn test_vote_with_invalid_payload_rejected() {
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -5895,6 +6196,7 @@ async fn test_vote_with_sub_mismatch_rejected() {
 
     let shared_state = Arc::new(AppState {
         db: Arc::new(db.clone()),
+        read_db: crate::ReadDbPool::single_shared(Arc::new(db.clone())),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: true,
@@ -5902,7 +6204,7 @@ async fn test_vote_with_sub_mismatch_rejected() {
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -7298,6 +7600,7 @@ async fn test_payment_verify_cas_rejects_stale_status() {
 
     let shared_state = Arc::new(AppState {
         db: db.clone(),
+        read_db: crate::ReadDbPool::single_shared(db.clone()),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: false,
@@ -7305,7 +7608,7 @@ async fn test_payment_verify_cas_rejects_stale_status() {
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: Some(receiving.to_string()),
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: Some(verifier),
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -7385,6 +7688,7 @@ async fn test_payment_verify_stage2_cas_rejects_race_after_detected() {
 
     let shared_state = Arc::new(AppState {
         db: db.clone(),
+        read_db: crate::ReadDbPool::single_shared(db.clone()),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: false,
@@ -7392,7 +7696,7 @@ async fn test_payment_verify_stage2_cas_rejects_race_after_detected() {
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: Some(receiving.to_string()),
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: Some(verifier),
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -7496,6 +7800,7 @@ async fn test_payment_verify_mismatch_is_terminal() {
     });
     let shared_state = Arc::new(AppState {
         db: db.clone(),
+        read_db: crate::ReadDbPool::single_shared(db.clone()),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: false,
@@ -7503,7 +7808,7 @@ async fn test_payment_verify_mismatch_is_terminal() {
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: Some(receiving.to_string()),
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: Some(verifier),
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -7734,6 +8039,7 @@ async fn test_payment_verify_mismatch_cas_conflict() {
 
     let shared_state = Arc::new(AppState {
         db: db.clone(),
+        read_db: crate::ReadDbPool::single_shared(db.clone()),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: false,
@@ -7741,7 +8047,7 @@ async fn test_payment_verify_mismatch_cas_conflict() {
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: Some(receiving.to_string()),
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: Some(verifier),
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -9575,12 +9881,13 @@ async fn test_finalizer_metrics_increment() {
     let metrics = Arc::new(crate::Metrics::default());
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(());
     // R2-SERVER: 周期 tick のレート制限キー回収をこのテストで固定する。
-    let rate_limit = Arc::new(crate::RateLimitState {
-        limiter: governor::RateLimiter::keyed(governor::Quota::per_minute(
+    let rate_limit = Arc::new(crate::RateLimitState::new(
+        governor::RateLimiter::keyed(governor::Quota::per_minute(
             std::num::NonZeroU32::new(60).unwrap(),
         )),
-        concurrency: Arc::new(tokio::sync::Semaphore::new(1)),
-    });
+        1,
+        1,
+    ));
     let finalizer = tokio::spawn(crate::run_moderation_finalizer(
         db,
         None,
@@ -9986,6 +10293,7 @@ async fn test_logout_revokes_session() {
     // 同じ JWT は 401 になる（他インスタンスの logout が即時に反映される）。
     let second_state = Arc::new(AppState {
         db: db.clone(),
+        read_db: crate::ReadDbPool::single_shared(db.clone()),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: false,
@@ -9993,7 +10301,7 @@ async fn test_logout_revokes_session() {
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: None,
         // メモリは意図的に空。DB の revoked_sessions だけに失効が残っている。
@@ -11178,10 +11486,10 @@ fn test_derivation_index_bounds() {
 /// JPYC: BIP44派生が決定的で、indexごとに異なるアドレスを返す。
 #[test]
 fn test_derive_receiving_address() {
-    let xprv = "xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi";
-    let first = crate::payments::derive_receiving_address(xprv, 0).unwrap();
-    let again = crate::payments::derive_receiving_address(xprv, 0).unwrap();
-    let second = crate::payments::derive_receiving_address(xprv, 1).unwrap();
+    let xpub = test_hd_account_xpub();
+    let first = crate::payments::derive_receiving_address(&xpub, 0).unwrap();
+    let again = crate::payments::derive_receiving_address(&xpub, 0).unwrap();
+    let second = crate::payments::derive_receiving_address(&xpub, 1).unwrap();
     assert_eq!(first, again);
     assert_ne!(first, second);
     assert!(crate::payments::is_valid_eth_address(&first));
@@ -11191,8 +11499,8 @@ fn test_derive_receiving_address() {
 /// JPYC: 注文ごとに異なる受取アドレスを派生する。
 #[tokio::test]
 async fn test_payment_orders_derive_unique_addresses() {
-    let xprv = "xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi";
-    let (app, _db) = setup_app_with_hd_payments(xprv).await;
+    let xpub = test_hd_account_xpub();
+    let (app, _db) = setup_app_with_hd_payments(&xpub).await;
     let token = generate_token(TEST_JWT_SECRET, "test_user").await;
     let mut addresses = Vec::new();
 
@@ -11282,12 +11590,12 @@ async fn stored_order_derivations(db: &libsql::Connection) -> Vec<(Option<i64>, 
     out
 }
 
-/// R1-26: 同一 xprv・同一 DB への並行注文は連番の derivation_index と、
+/// R1-26: 同一 xpub・同一 DB への並行注文は連番の derivation_index と、
 /// 異なる受取先アドレスを得る（書き込みトランザクション内の原子的予約）。
 #[tokio::test]
 async fn test_parallel_orders_derive_sequential_indices_and_unique_addresses() {
-    let xprv = "xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi";
-    let (app, db) = setup_app_with_hd_payments(xprv).await;
+    let xpub = test_hd_account_xpub();
+    let (app, db) = setup_app_with_hd_payments(&xpub).await;
     let token = generate_token(TEST_JWT_SECRET, "test_user").await;
     let barrier = Arc::new(tokio::sync::Barrier::new(2));
     let tasks: Vec<_> = (0..2)
@@ -11339,8 +11647,8 @@ async fn test_parallel_orders_derive_sequential_indices_and_unique_addresses() {
 #[tokio::test]
 async fn test_identical_parallel_orders_all_succeed() {
     const CONCURRENCY: usize = 5;
-    let xprv = "xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi";
-    let (app, db) = setup_app_with_hd_payments(xprv).await;
+    let xpub = test_hd_account_xpub();
+    let (app, db) = setup_app_with_hd_payments(&xpub).await;
     let token = generate_token(TEST_JWT_SECRET, "test_user").await;
     let barrier = Arc::new(tokio::sync::Barrier::new(CONCURRENCY));
     let tasks: Vec<_> = (0..CONCURRENCY)
@@ -11499,8 +11807,8 @@ async fn test_fixed_address_order_waits_for_write_transaction() {
 /// R1-26: 不正 chain_id / wallet_address で拒否した注文は derivation_index を消費しない。
 #[tokio::test]
 async fn test_rejected_orders_do_not_consume_derivation_index() {
-    let xprv = "xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi";
-    let (app, db) = setup_app_with_hd_payments(xprv).await;
+    let xpub = test_hd_account_xpub();
+    let (app, db) = setup_app_with_hd_payments(&xpub).await;
     let token = generate_token(TEST_JWT_SECRET, "test_user").await;
     let wallet = "0x1111111111111111111111111111111111111111";
 
@@ -12185,7 +12493,7 @@ async fn test_age_policy_endpoint_exposes_only_non_secret_public_settings() {
         "jwt_secret",
         "jwt_rsa_private_key_pem",
         "oidc_client_secret",
-        "payment_receiving_xprv",
+        "payment_receiving_xpub",
         "pinata_jwt",
         "database_url",
         "db_token",
@@ -12254,6 +12562,7 @@ async fn setup_verified_age_app(
 
     let state = Arc::new(AppState {
         db: db.clone(),
+        read_db: crate::ReadDbPool::single_shared(db.clone()),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: true,
@@ -12261,7 +12570,7 @@ async fn setup_verified_age_app(
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         // OIDC 未設定のため audience のフォールバックは空文字列。
         oidc: None,
@@ -12461,6 +12770,7 @@ async fn test_verified_age_claims_rejected_when_mock_auth_disabled() {
     init_schema(&db).await;
     let state = Arc::new(AppState {
         db: db.clone(),
+        read_db: crate::ReadDbPool::single_shared(db.clone()),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: false,
@@ -12468,7 +12778,7 @@ async fn test_verified_age_claims_rejected_when_mock_auth_disabled() {
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -12768,6 +13078,7 @@ async fn setup_mod_app_with_operators(operators: &[&str]) -> (Router, libsql::Co
 
     let state = Arc::new(AppState {
         db: Arc::new(db.clone()),
+        read_db: crate::ReadDbPool::single_shared(Arc::new(db.clone())),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: true,
@@ -12775,7 +13086,7 @@ async fn setup_mod_app_with_operators(operators: &[&str]) -> (Router, libsql::Co
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -13470,6 +13781,7 @@ async fn test_ban_commits_db_threshold_before_memory_update() {
 
     let state = Arc::new(AppState {
         db: Arc::new(db.clone()),
+        read_db: crate::ReadDbPool::single_shared(Arc::new(db.clone())),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: true,
@@ -13477,7 +13789,7 @@ async fn test_ban_commits_db_threshold_before_memory_update() {
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -13547,6 +13859,7 @@ async fn test_ban_memory_threshold_is_monotonic() {
         Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
     let state = Arc::new(AppState {
         db: Arc::new(db.clone()),
+        read_db: crate::ReadDbPool::single_shared(Arc::new(db.clone())),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: true,
@@ -13554,7 +13867,7 @@ async fn test_ban_memory_threshold_is_monotonic() {
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -15063,6 +15376,7 @@ async fn test_readiness_returns_503_while_shutting_down() {
     let shutting_down = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let state = Arc::new(AppState {
         db: db.clone(),
+        read_db: crate::ReadDbPool::single_shared(db.clone()),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: true,
@@ -15070,7 +15384,7 @@ async fn test_readiness_returns_503_while_shutting_down() {
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -15717,6 +16031,7 @@ async fn test_refresh_rejects_revoked_sub_with_empty_in_memory_state() {
     // プロセス再起動相当: メモリの失効表は空だが DB は同じものを共有する。
     let state = Arc::new(AppState {
         db: db.clone(),
+        read_db: crate::ReadDbPool::single_shared(db.clone()),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: false,
@@ -15724,7 +16039,7 @@ async fn test_refresh_rejects_revoked_sub_with_empty_in_memory_state() {
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: Some(oidc.clone()),
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -18942,6 +19257,7 @@ async fn setup_me_export_app() -> Router {
 
     let shared_state = Arc::new(AppState {
         db: db.clone(),
+        read_db: crate::ReadDbPool::single_shared(db.clone()),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: true,
@@ -18949,7 +19265,7 @@ async fn setup_me_export_app() -> Router {
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -19412,6 +19728,7 @@ async fn me_export_snapshot_consistent_under_concurrent_ban_write() {
 
     let shared_state = Arc::new(AppState {
         db: db_export.clone(),
+        read_db: crate::ReadDbPool::single_shared(db_export.clone()),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: true,
@@ -19419,7 +19736,7 @@ async fn me_export_snapshot_consistent_under_concurrent_ban_write() {
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -19495,6 +19812,7 @@ async fn me_export_waits_for_concurrent_write_transaction() {
 
     let shared_state = Arc::new(AppState {
         db: Arc::clone(&db),
+        read_db: crate::ReadDbPool::single_shared(Arc::clone(&db)),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: true,
@@ -19502,7 +19820,7 @@ async fn me_export_waits_for_concurrent_write_transaction() {
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -19577,6 +19895,266 @@ async fn me_export_waits_for_concurrent_write_transaction() {
         "write_lock 待機後は 500 にならず成功すること"
     );
     writer.await.unwrap();
+}
+
+/// ローカルファイル DB へ WAL + busy_timeout を明示設定すると
+/// `PRAGMA journal_mode` が `wal` になり、停止時チェックポイントが成功する。
+#[tokio::test]
+async fn enable_wal_and_busy_timeout_enables_wal_on_file_db() {
+    static DB_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let path = TempDbPath(std::env::temp_dir().join(format!(
+        "oi-wal-mode-{}-{}.db",
+        std::process::id(),
+        DB_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )));
+    let _ = std::fs::remove_file(&path.0);
+    let path_str = path.0.to_string_lossy().into_owned();
+
+    let db = Builder::new_local(&path_str)
+        .build()
+        .await
+        .unwrap()
+        .connect()
+        .unwrap();
+    crate::enable_wal_and_busy_timeout(&db).await.unwrap();
+
+    let mut rows = db.query("PRAGMA journal_mode", ()).await.unwrap();
+    let mode: String = rows.next().await.unwrap().unwrap().get(0).unwrap();
+    assert_eq!(mode, "wal", "local file DB must be in WAL mode");
+    drop(rows);
+
+    crate::checkpoint_wal(&db).await.unwrap();
+}
+
+/// WAL + 読取プール分離により、書き込みトランザクションが未コミットのまま
+/// 保持されている間でも `/me/export`・`/mod/stats/public`・`GET /content/{cid}`
+/// が write_lock を待たず（＝ブロックせず）、未コミット行を見ずに
+/// コミット済みスナップショットを返すことを検証する。
+///
+/// mutation: `me_export` / `public_mod_stats` を `begin_write_tx` へ戻すと
+/// 書き込み側が解放されるまでタイムアウトで失敗し、読取を書き込み接続の
+/// autocommit SELECT へ戻すと未コミット行（ダーティリード）または
+/// `SQLITE_BUSY` 系の失敗として検出される。
+#[tokio::test]
+async fn wal_read_endpoints_progress_during_uncommitted_write_tx() {
+    static DB_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let path = TempDbPath(std::env::temp_dir().join(format!(
+        "oi-wal-concurrent-{}-{}.db",
+        std::process::id(),
+        DB_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )));
+    let _ = std::fs::remove_file(&path.0);
+    let path_str = path.0.to_string_lossy().into_owned();
+
+    // 本番 run() と同じ分離形態: 同一 Database から書き込み 1 本 + 読取 2 本を開き、
+    // 全接続へ WAL + busy_timeout を明示設定する。
+    let database = Builder::new_local(&path_str).build().await.unwrap();
+    let write_connection = database.connect().unwrap();
+    crate::enable_wal_and_busy_timeout(&write_connection)
+        .await
+        .unwrap();
+    let mut read_connections = Vec::new();
+    for _ in 0..2 {
+        let read_connection = database.connect().unwrap();
+        crate::enable_wal_and_busy_timeout(&read_connection)
+            .await
+            .unwrap();
+        read_connections.push(Arc::new(read_connection));
+    }
+    let db = Arc::new(write_connection);
+    init_schema(&db).await;
+
+    let cid_committed = "QmYwAPJzv5CZsnAzt8auVZRn6PqfrJxkNyUdxuWz5A111n";
+    let cid_uncommitted = "QmYwAPJzv5CZsnAzt8auVZRn6PqfrJxkNyUdxuWz5A1112";
+    let body = b"wal concurrent body".to_vec();
+    let checksum = sha256_hex(&body);
+    let gateway = MockGateway::start(MockResponse {
+        status: StatusCode::OK,
+        body: body.clone(),
+        delay: Duration::ZERO,
+        expected_cid: Some(cid_committed.to_string()),
+        inflated_content_length: None,
+    })
+    .await;
+
+    db.execute(
+        "INSERT INTO users (user_hash, public_key_der, is_banned) VALUES ('alice', X'0102', 0)",
+        (),
+    )
+    .await
+    .unwrap();
+    db.execute(
+        "INSERT INTO contents (cid, type, owner_hash, checksum, status, title) \
+         VALUES (?, 'Illustration', 'alice', ?, 'Approved', 'committed-title')",
+        [cid_committed.to_string(), checksum.clone()],
+    )
+    .await
+    .unwrap();
+    db.execute(
+        "INSERT INTO content_audit_log (log_id, cid, old_status, new_status, changed_by, reason, entry_hash) \
+         VALUES (1, ?, NULL, 'Reported', 'alice', 'committed report', 'hash-1')",
+        [cid_committed.to_string()],
+    )
+    .await
+    .unwrap();
+
+    let shared_state = Arc::new(AppState {
+        db: Arc::clone(&db),
+        read_db: crate::ReadDbPool::separate(read_connections),
+        http_client: test_http_client(),
+        jwt_keys: test_jwt_keys(),
+        allow_mock_auth: true,
+        ipfs_gateways: vec![gateway.template.clone()],
+        ipfs_timeout: Duration::from_secs(5),
+        ipfs_max_attempts: 1,
+        payment_receiving_address: None,
+        payment_receiving_xprv: None,
+        payment_verifier: None,
+        oidc: None,
+        revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+        revoked_subs_before: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+        age_policy: common::age::AgePolicy::default(),
+        moderation_operators: Arc::new(std::collections::HashSet::new()),
+        shutting_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        metrics: Arc::new(crate::Metrics::default()),
+        expose_internal_errors: false,
+        rate_limit: None,
+        pinata_jwt: None,
+        allowed_origins: vec![],
+    });
+    let app = build_router(shared_state);
+
+    // 書き込み側: 本番と同じ begin_write_tx で BEGIN し、未コミット行を投入して保持する。
+    let (write_started_tx, write_started_rx) = tokio::sync::oneshot::channel::<()>();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    let writer_db = Arc::clone(&db);
+    let writer = tokio::spawn(async move {
+        let (write_guard, tx) = crate::begin_write_tx(&writer_db).await.unwrap();
+        tx.execute(
+            "INSERT INTO contents (cid, type, owner_hash, checksum, status, title) \
+             VALUES (?, 'Illustration', 'alice', 'uncommitted-checksum', 'Approved', 'uncommitted-title')",
+            [cid_uncommitted.to_string()],
+        )
+        .await
+        .unwrap();
+        tx.execute(
+            "UPDATE contents SET status = 'Reported' WHERE cid = ?",
+            [cid_committed.to_string()],
+        )
+        .await
+        .unwrap();
+        tx.execute(
+            "INSERT INTO content_audit_log (log_id, cid, old_status, new_status, changed_by, reason, entry_hash) \
+             VALUES (99, ?, 'Approved', 'Reported', 'alice', 'uncommitted report', 'hash-99')",
+            [cid_committed.to_string()],
+        )
+        .await
+        .unwrap();
+        write_started_tx.send(()).unwrap();
+        release_rx.await.unwrap();
+        tx.commit().await.unwrap();
+        drop(write_guard);
+    });
+    write_started_rx.await.unwrap();
+
+    // /me/export: ブロックせず 200、未コミット行は見えず、status はコミット済みの Approved。
+    let export_response = tokio::time::timeout(
+        Duration::from_secs(5),
+        me_export_request(&app, Some("alice")),
+    )
+    .await
+    .expect("me_export must not block on the write transaction in WAL mode");
+    assert_eq!(export_response.status(), StatusCode::OK);
+    let bytes = to_bytes(export_response.into_body(), 10 * 1024 * 1024)
+        .await
+        .unwrap();
+    let export: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let contents = export["contents"].as_array().unwrap();
+    assert_eq!(
+        contents.len(),
+        1,
+        "uncommitted content must not be exported"
+    );
+    assert_eq!(contents[0]["cid"], cid_committed);
+    assert_eq!(
+        contents[0]["status"], "Approved",
+        "uncommitted status update must not be visible"
+    );
+    assert!(!export.to_string().contains("uncommitted-title"));
+
+    // /mod/stats/public: ブロックせず 200、集計はコミット済み 1 件のまま（ダーティ集計なし）。
+    let stats_response = tokio::time::timeout(
+        Duration::from_secs(5),
+        send_public_mod_stats_request(&app, Some("alice")),
+    )
+    .await
+    .expect("public_mod_stats must not block on the write transaction in WAL mode");
+    assert_eq!(stats_response.status(), StatusCode::OK);
+    let bytes = to_bytes(stats_response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let parsed: PublicModStatsResponse = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        parsed.totals.reports, 1,
+        "uncommitted audit row must not be counted"
+    );
+
+    // GET /content/{cid}: ブロックせず 200、未コミットな Reported 更新は見えない。
+    let token = generate_token(TEST_JWT_SECRET, "alice").await;
+    let content_response = tokio::time::timeout(
+        Duration::from_secs(5),
+        app.clone().oneshot(with_peer(
+            Request::get(format!("/content/{cid_committed}"))
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+            test_ipv6_peer(),
+        )),
+    )
+    .await
+    .expect("get_content must not block on the write transaction in WAL mode")
+    .unwrap();
+    assert_eq!(content_response.status(), StatusCode::OK);
+    let bytes = to_bytes(content_response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(&bytes[..], &body[..]);
+
+    // 書き込みを確定すると、次回エクスポートには未コミット行が含まれる。
+    release_tx.send(()).unwrap();
+    writer.await.unwrap();
+    let committed = me_export_body(&app, "alice").await;
+    let contents = committed["contents"].as_array().unwrap();
+    assert_eq!(contents.len(), 2, "committed content must be exported");
+    assert!(
+        contents.iter().any(|row| row["cid"] == cid_uncommitted),
+        "committed cid must appear after commit: {contents:?}"
+    );
+}
+
+/// `/me/export`: 1 テーブルが上限を超えたら部分データを返さず 413 を返す。
+#[tokio::test]
+async fn me_export_rejects_rows_exceeding_per_table_limit() {
+    let (app, db) = setup_app_with_db().await;
+    // 上限 + 1 行を一括投入する（上限ちょうどの行では超過にならない契約）。
+    // favorites は (user_hash, cid) UNIQUE のため、主キーで一意な transactions を使う。
+    db.execute(
+        "INSERT INTO transactions (tx_id, cid, sender_hash, receiver_hash, amount, tx_hash) \
+         WITH RECURSIVE seq(n) AS (\
+             SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n <= ?\
+         ) \
+         SELECT n, 'QmYwAPJzv5CZsnAzt8auVZRn6PqfrJxkNyUdxuWz5A111g', 'test_user', NULL, 1, 'bulk-' || n FROM seq",
+        [crate::export::MAX_EXPORT_ROWS_PER_TABLE],
+    )
+    .await
+    .unwrap();
+
+    let response = me_export_request(&app, Some("test_user")).await;
+    assert_eq!(
+        response.status(),
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "export over the per-table limit must be rejected with 413, not truncated"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -21378,6 +21956,7 @@ async fn test_auth_verify_clears_db_revocation_before_restart() {
         ));
     let state = Arc::new(AppState {
         db: Arc::clone(&db),
+        read_db: crate::ReadDbPool::single_shared(Arc::clone(&db)),
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: true,
@@ -21385,7 +21964,7 @@ async fn test_auth_verify_clears_db_revocation_before_restart() {
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),

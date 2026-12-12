@@ -11,9 +11,10 @@ use std::sync::OnceLock;
 /// SEC-01: IPv4 接続を拒否（開発時はループバック IPv4 のみ許可可能）
 ///
 /// クライアント IP は実際のピアアドレスを既定とし、ピアが
-/// `TRUSTED_PROXY_CIDRS` に含まれるときだけ `X-Forwarded-For` の末尾値を
-/// 採用する。信頼済みピアでヘッダーを解決できない場合は fail-closed
-/// として拒否する（NET-02）。
+/// `TRUSTED_PROXY_CIDRS` に含まれるときだけ `X-Forwarded-For` を解決する。
+/// 解決は右から左へ信頼済みエントリ（およびピア）を読み飛ばし、最初に
+/// 現れる非信頼 IP を採用する。信頼済みピアでヘッダーを解決できない
+/// 場合は fail-closed として拒否する（NET-02）。
 pub async fn ipv6_only_middleware(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     request: Request,
@@ -34,8 +35,7 @@ pub(crate) async fn resolve_client_ip_and_run(
     next: Next,
 ) -> Response {
     let connect_ip = canonical_ip(peer.ip());
-    let trust_forwarded = is_trusted_proxy(connect_ip, ranges);
-    match evaluate_access(request.headers(), connect_ip, trust_forwarded) {
+    match evaluate_access(request.headers(), connect_ip, ranges) {
         AccessDecision::Allowed(client_ip) => {
             // rate_limit_middleware はこの解決済み IP をキーにする（XFF 解決済み）。
             request.extensions_mut().insert(client_ip);
@@ -77,9 +77,9 @@ enum AccessDecision {
 fn evaluate_access(
     headers: &HeaderMap,
     connect_ip: IpAddr,
-    trust_forwarded: bool,
+    trusted_ranges: &[String],
 ) -> AccessDecision {
-    let Some(client_ip) = client_ip_from_request(headers, Some(connect_ip), trust_forwarded) else {
+    let Some(client_ip) = client_ip_from_request(headers, Some(connect_ip), trusted_ranges) else {
         return AccessDecision::UnverifiedClient;
     };
     if is_ipv4(client_ip) && !ipv4_permitted(client_ip) {
@@ -210,7 +210,7 @@ fn ipv6_mask(prefix: u8) -> u128 {
 /// を IPv4 として扱う。dual-stack で bind した場合、IPv4 接続のピアは mapped
 /// 形式で届く。compatible 形式を放置すると IPv4 拒否ゲート（SEC-01）を
 /// `::192.0.2.1` のような表記ですり抜けられるため、mapped と同じく正規化する。
-fn canonical_ip(ip: IpAddr) -> IpAddr {
+pub(crate) fn canonical_ip(ip: IpAddr) -> IpAddr {
     match ip {
         IpAddr::V6(v6) => v6
             .to_ipv4_mapped()
@@ -238,61 +238,62 @@ fn ipv4_compatible(v6: Ipv6Addr) -> Option<Ipv4Addr> {
     Some(Ipv4Addr::from(bits))
 }
 
-/// 接続元 IP を決定する。`trust_forwarded` が true のときに限り
-/// `X-Forwarded-For` を採用し、解決できない場合は None を返して呼び出し側で
-/// 拒否する（fail-closed）。false のときはヘッダー全体を無視し、ピアアドレスを
-/// 使う。クライアントが注入できる値は信頼済みプロキシ経由でも安易に使わない
-/// （NET-02）。
+/// 接続元 IP を決定する。ピアが `trusted_ranges` に含まれるときに限り
+/// `X-Forwarded-For` を解決し、解決できない場合は None を返して呼び出し側で
+/// 拒否する（fail-closed）。含まれないときはヘッダー全体を無視し、
+/// ピアアドレスを使う。クライアントが注入できる値は信頼済みプロキシ
+/// 経由でも安易に使わない（NET-02）。
 pub fn client_ip_from_request(
     headers: &HeaderMap,
     connect_ip: Option<IpAddr>,
-    trust_forwarded: bool,
+    trusted_ranges: &[String],
 ) -> Option<IpAddr> {
-    if trust_forwarded {
-        return forwarded_client_ip(headers, connect_ip);
+    if let Some(connect_ip) = connect_ip
+        && is_trusted_proxy(canonical_ip(connect_ip), trusted_ranges)
+    {
+        return forwarded_client_ip(headers, Some(connect_ip), trusted_ranges);
     }
     connect_ip.map(canonical_ip)
 }
 
 /// 信頼済みプロキシ経由のクライアント IP を解決する。
 ///
-/// 2 つの XFF 運用を区別する（NET-02）。
+/// 右から左へ走査し、接続元ピアまたは `trusted_ranges` に一致する
+/// エントリを読み飛ばして、最初に現れる非信頼 IP（最右端の非信頼 IP）を
+/// 採用する。最左端はクライアントが偽装可能（追記型 XFF の先頭へ
+/// 任意の値を注入できる）ため採用しない。信頼済みプロキシだけが
+/// 自分の手前へ追記したチェーンの右端（の非信頼分）こそ、プロキシが
+/// 実観測したクライアントである。
 ///
-/// - 追記型: 末尾が接続元ピア（信頼プロキシ自身）と一致する。末尾のピア
-///   エントリを除いたチェーンの最左値を元のクライアントとして採用する。
-///   単一ホップではこれは「末尾を除いた直前の値」と一致し、複数ホップでも
-///   本来のクライアントを取り出せる。
-/// - 上書き型: 末尾がピアと一致しない。従来どおり末尾を採用する。
+/// - 全エントリが信頼済み（またはピアのみ）の場合は None（fail-closed）。
+/// - 上書き型（末尾がピアでない）では末尾が非信頼ならそのまま採用され、
+///   従来動作と一致する。
 ///
 /// カンマ区切り・前後の空白は正規化し、1 つでも IP として解釈できない
 /// エントリがある場合は None（fail-closed）とする。**非 UTF-8 も None** とし、
 /// 読み取れた値だけを残す fail-open を避ける（NET-02）。
-fn forwarded_client_ip(headers: &HeaderMap, connect_ip: Option<IpAddr>) -> Option<IpAddr> {
+fn forwarded_client_ip(
+    headers: &HeaderMap,
+    connect_ip: Option<IpAddr>,
+    trusted_ranges: &[String],
+) -> Option<IpAddr> {
     // 非UTF-8もNone: 1 つでも to_str() が失敗したら全体を None として拒否する。
     let values: Vec<&str> = headers
         .get_all("x-forwarded-for")
         .iter()
         .map(|value| value.to_str().ok())
         .collect::<Option<Vec<_>>>()?;
-    let mut entries: Vec<IpAddr> = values
+    let entries: Vec<IpAddr> = values
         .into_iter()
         .flat_map(|value| value.split(','))
         .map(|entry| entry.trim().parse::<IpAddr>().ok().map(canonical_ip))
         .collect::<Option<Vec<_>>>()?;
     let peer = connect_ip.map(canonical_ip);
-    let is_peer = |ip: IpAddr| peer.is_some_and(|peer| peer == ip);
 
-    if entries.last().copied().is_some_and(is_peer) {
-        // 追記型: 末尾のピア（複数ホップで連続し得る）をすべて除き、
-        // 残ったチェーンの最左値＝元のクライアントを採用する。
-        while entries.last().copied().is_some_and(is_peer) {
-            entries.pop();
-        }
-        return entries.first().copied();
-    }
-
-    // 上書き型: 従来どおり末尾を採用。
-    entries.last().copied()
+    entries
+        .into_iter()
+        .rev()
+        .find(|ip| !peer.is_some_and(|peer| peer == *ip) && !is_trusted_proxy(*ip, trusted_ranges))
 }
 
 pub fn is_ipv4(ip: IpAddr) -> bool {
@@ -329,6 +330,11 @@ mod tests {
         headers
     }
 
+    /// 信頼済みプロキシ範囲（String のスライス）を作るテストヘルパ。
+    fn trusted_ranges(ips: &[IpAddr]) -> Vec<String> {
+        ips.iter().map(ToString::to_string).collect()
+    }
+
     /// 非 UTF-8 の生バイト（0xff）を含む XFF ヘッダを作る（fail-closed 検証用）。
     fn xff_raw_headers(values: &[&[u8]]) -> HeaderMap {
         let mut headers = HeaderMap::new();
@@ -357,7 +363,7 @@ mod tests {
     fn forwarded_header_ignored_when_proxy_untrusted() {
         let connect = "203.0.113.9".parse::<IpAddr>().unwrap();
         assert_eq!(
-            client_ip_from_request(&xff_headers("2001:db8::1"), Some(connect), false),
+            client_ip_from_request(&xff_headers("2001:db8::1"), Some(connect), &[]),
             Some(connect)
         );
     }
@@ -365,48 +371,100 @@ mod tests {
     /// 信頼済みプロキシが追記した末尾値のみを採用する（先頭の偽装値は無視）
     #[test]
     fn trusted_forwarded_header_uses_last_entry() {
+        let peer: IpAddr = "2001:db8::1".parse().unwrap();
+        let ranges = trusted_ranges(&[peer]);
         assert_eq!(
-            client_ip_from_request(&xff_headers("192.0.2.10, 2001:db8::2"), None, true),
+            client_ip_from_request(&xff_headers("192.0.2.10, 2001:db8::2"), Some(peer), &ranges),
             Some("2001:db8::2".parse::<IpAddr>().unwrap())
         );
     }
 
-    /// NET-02: 追記型 XFF では末尾のピア（信頼プロキシ自身）を除き、
-    /// 元のクライアントを採用する。`client, proxy1, peer` なら client。
+    /// NET-02: 追記型 XFF では右から左へピアと信頼済みプロキシを読み飛ばし、
+    /// 最右端の非信頼 IP＝元のクライアントを採用する。
+    /// `client, proxy1, peer`（proxy1 も信頼済み）なら client。
     #[test]
     fn trusted_forwarded_header_drops_trailing_peer_and_uses_original_client() {
         let peer: IpAddr = "2001:db8::1".parse().unwrap();
         let client: IpAddr = "2001:db8::a".parse().unwrap();
         let proxy1: IpAddr = "2001:db8::b".parse().unwrap();
+        let ranges = trusted_ranges(&[peer, proxy1]);
 
-        // 3 ホップ: 末尾がピアなので、その直前だけでなく元のクライアントを採用。
+        // 3 ホップ: peer と信頼済み proxy1 を読み飛ばし、元のクライアントを採用。
         let headers = xff_headers(&format!("{client}, {proxy1}, {peer}"));
         assert_eq!(
-            client_ip_from_request(&headers, Some(peer), true),
+            client_ip_from_request(&headers, Some(peer), &ranges),
             Some(client)
         );
 
         // 単一ホップ: 「末尾を除いた直前の値」＝元のクライアント。
         let headers = xff_headers(&format!("{client}, {peer}"));
         assert_eq!(
-            client_ip_from_request(&headers, Some(peer), true),
+            client_ip_from_request(&headers, Some(peer), &ranges),
             Some(client)
         );
 
         // ピアが末尾に連続して追記されても元のクライアントを採用。
         let headers = xff_headers(&format!("{client}, {peer}, {peer}"));
         assert_eq!(
-            client_ip_from_request(&headers, Some(peer), true),
+            client_ip_from_request(&headers, Some(peer), &ranges),
             Some(client)
         );
 
-        // 空白・IPv4/IPv6 混在・mapped ピアにも対応する。
+        // 空白・IPv4/IPv6 混在・mapped ピアにも対応する（203.0.113.9 は信頼済み）。
         let peer: IpAddr = "::ffff:203.0.113.1".parse().unwrap();
         let client: IpAddr = "2001:db8::c".parse().unwrap();
-        let headers = xff_headers(&format!("  {client} , 203.0.113.9 , 203.0.113.1 "));
+        let middle: IpAddr = "203.0.113.9".parse().unwrap();
+        let ranges = trusted_ranges(&[peer, middle]);
+        let headers = xff_headers(&format!("  {client} , {middle} , 203.0.113.1 "));
         assert_eq!(
-            client_ip_from_request(&headers, Some(peer), true),
+            client_ip_from_request(&headers, Some(peer), &ranges),
             Some(client)
+        );
+    }
+
+    /// NET-02 / SEC-01: 追記型 XFF の先頭（最左端）はクライアントが偽装
+    /// できるため採用しない。右端の信頼チェーンの手前にいる非信頼 IP を
+    /// 採用し、先頭偽装 IPv6 で IPv4 クライアントが IPv6 ゲートを
+    /// すり抜けることも、レート制限キーを偽アドレスへずらすこともできない。
+    #[test]
+    fn trusted_forwarded_header_ignores_spoofed_leftmost_entry() {
+        let peer: IpAddr = "2001:db8::1".parse().unwrap();
+        let ranges = trusted_ranges(&[peer]);
+        let spoofed_v6: IpAddr = "2001:db8::dead".parse().unwrap();
+        let real_client: IpAddr = "2001:db8::a".parse().unwrap();
+
+        // 先頭偽装 IPv6 と実クライアントの間に信頼プロキシが介在しない場合は、
+        // 右端の非信頼 IP（実クライアント）を採用し、先頭は無視する。
+        let headers = xff_headers(&format!("{spoofed_v6}, {real_client}, {peer}"));
+        assert_eq!(
+            client_ip_from_request(&headers, Some(peer), &ranges),
+            Some(real_client),
+            "spoofed leftmost IPv6 must not be adopted"
+        );
+
+        // SEC-01: 先頭に IPv6 を偽装しても、実クライアントが IPv4 なら
+        // IPv4 ゲートで拒否される（最左端採用への回帰で許可されてしまう）。
+        let headers = xff_headers(&format!("{spoofed_v6}, 203.0.113.7, {peer}"));
+        assert_eq!(
+            evaluate_access(&headers, peer, &ranges),
+            AccessDecision::Ipv4Forbidden,
+            "spoofed IPv6 prefix must not bypass the IPv4 gate"
+        );
+
+        // 全エントリが信頼済み（またはピアのみ）なら解決しない（fail-closed）。
+        let proxy1: IpAddr = "2001:db8::b".parse().unwrap();
+        let ranges = trusted_ranges(&[peer, proxy1]);
+        let headers = xff_headers(&format!("{proxy1}, {peer}"));
+        assert_eq!(
+            client_ip_from_request(&headers, Some(peer), &ranges),
+            None,
+            "all-trusted chain must be rejected"
+        );
+        let headers = xff_headers(&peer.to_string());
+        assert_eq!(
+            client_ip_from_request(&headers, Some(peer), &ranges),
+            None,
+            "peer-only chain must be rejected"
         );
     }
 
@@ -414,17 +472,18 @@ mod tests {
     #[test]
     fn trusted_forwarded_header_overwrite_style_uses_last_entry() {
         let peer: IpAddr = "2001:db8::1".parse().unwrap();
+        let ranges = trusted_ranges(&[peer]);
         let last: IpAddr = "2001:db8::2".parse().unwrap();
         let headers = xff_headers(&format!("203.0.113.5, {last}"));
         assert_eq!(
-            client_ip_from_request(&headers, Some(peer), true),
+            client_ip_from_request(&headers, Some(peer), &ranges),
             Some(last)
         );
 
-        // 追記型と誤判定しないよう、途中にピアが現れても末尾を採用する。
+        // 途中にピアが現れても末尾（最右端の非信頼 IP）を採用する。
         let headers = xff_headers(&format!("203.0.113.5, {peer}, {last}"));
         assert_eq!(
-            client_ip_from_request(&headers, Some(peer), true),
+            client_ip_from_request(&headers, Some(peer), &ranges),
             Some(last)
         );
     }
@@ -435,7 +494,7 @@ mod tests {
         let peer: IpAddr = "2001:db8::9".parse().unwrap();
         let headers = xff_headers("203.0.113.1, 2001:db8::2, 2001:db8::1");
         assert_eq!(
-            client_ip_from_request(&headers, Some(peer), false),
+            client_ip_from_request(&headers, Some(peer), &[]),
             Some(peer)
         );
     }
@@ -444,13 +503,14 @@ mod tests {
     #[test]
     fn trusted_forwarded_header_with_invalid_entry_is_rejected() {
         let peer: IpAddr = "2001:db8::1".parse().unwrap();
+        let ranges = trusted_ranges(&[peer]);
         for value in [
             "2001:db8::a, not-an-ip, 2001:db8::1",
             "2001:db8::a,,2001:db8::1",
             "2001:db8::a, 2001:db8::1, not-an-ip",
         ] {
             assert_eq!(
-                client_ip_from_request(&xff_headers(value), Some(peer), true),
+                client_ip_from_request(&xff_headers(value), Some(peer), &ranges),
                 None,
                 "{value} must be rejected"
             );
@@ -459,7 +519,7 @@ mod tests {
         // 非 UTF-8 が混在すると、有効な値があっても解決しない（非UTF-8もNone）。
         let mixed = xff_raw_headers(&[b"2001:db8::a", &[0xff]]);
         assert_eq!(
-            client_ip_from_request(&mixed, Some(peer), true),
+            client_ip_from_request(&mixed, Some(peer), &ranges),
             None,
             "non-UTF-8 value mixed with a valid value must be rejected"
         );
@@ -467,7 +527,7 @@ mod tests {
         // 非 UTF-8 のみでも解決しない。
         let non_utf8_only = xff_raw_headers(&[&[0xff]]);
         assert_eq!(
-            client_ip_from_request(&non_utf8_only, Some(peer), true),
+            client_ip_from_request(&non_utf8_only, Some(peer), &ranges),
             None,
             "non-UTF-8-only value must be rejected"
         );
@@ -475,7 +535,7 @@ mod tests {
         // 有効な値のみなら解決できる（fail-open への回帰防止）。
         let valid_only = xff_raw_headers(&[b"2001:db8::a"]);
         assert_eq!(
-            client_ip_from_request(&valid_only, Some(peer), true),
+            client_ip_from_request(&valid_only, Some(peer), &ranges),
             Some("2001:db8::a".parse::<IpAddr>().unwrap()),
             "valid UTF-8 value must still resolve"
         );
@@ -485,16 +545,17 @@ mod tests {
     #[test]
     fn trusted_forwarded_header_unresolved_is_rejected() {
         let connect = "2001:db8::ff".parse::<IpAddr>().unwrap();
+        let ranges = trusted_ranges(&[connect]);
         assert_eq!(
-            client_ip_from_request(&HeaderMap::new(), Some(connect), true),
+            client_ip_from_request(&HeaderMap::new(), Some(connect), &ranges),
             None
         );
         assert_eq!(
-            client_ip_from_request(&xff_headers("not-an-ip"), Some(connect), true),
+            client_ip_from_request(&xff_headers("not-an-ip"), Some(connect), &ranges),
             None
         );
         assert_eq!(
-            client_ip_from_request(&xff_headers("2001:db8::1, "), Some(connect), true),
+            client_ip_from_request(&xff_headers("2001:db8::1, "), Some(connect), &ranges),
             None
         );
     }
@@ -505,11 +566,13 @@ mod tests {
         let mapped: IpAddr = "::ffff:203.0.113.9".parse().unwrap();
         let v4: IpAddr = "203.0.113.9".parse().unwrap();
         assert_eq!(
-            client_ip_from_request(&HeaderMap::new(), Some(mapped), false),
+            client_ip_from_request(&HeaderMap::new(), Some(mapped), &[]),
             Some(v4)
         );
+        let peer: IpAddr = "2001:db8::1".parse().unwrap();
+        let ranges = trusted_ranges(&[peer]);
         assert_eq!(
-            client_ip_from_request(&xff_headers("::ffff:203.0.113.9"), None, true),
+            client_ip_from_request(&xff_headers("::ffff:203.0.113.9"), Some(peer), &ranges),
             Some(v4)
         );
     }
@@ -522,11 +585,13 @@ mod tests {
         let v4: IpAddr = "192.0.2.1".parse().unwrap();
         assert_eq!(canonical_ip(compatible), v4);
         assert_eq!(
-            client_ip_from_request(&HeaderMap::new(), Some(compatible), false),
+            client_ip_from_request(&HeaderMap::new(), Some(compatible), &[]),
             Some(v4)
         );
+        let peer: IpAddr = "2001:db8::9".parse().unwrap();
+        let ranges = trusted_ranges(&[peer]);
         assert_eq!(
-            client_ip_from_request(&xff_headers("::192.0.2.1"), None, true),
+            client_ip_from_request(&xff_headers("::192.0.2.1"), Some(peer), &ranges),
             Some(v4)
         );
 
@@ -541,17 +606,18 @@ mod tests {
     #[test]
     fn evaluate_access_rejects_ipv4_compatible_form() {
         let v6_peer: IpAddr = "2001:db8::9".parse().unwrap();
+        let ranges = trusted_ranges(&[v6_peer]);
         assert_eq!(
-            evaluate_access(&HeaderMap::new(), "::192.0.2.1".parse().unwrap(), false),
+            evaluate_access(&HeaderMap::new(), "::192.0.2.1".parse().unwrap(), &[]),
             AccessDecision::Ipv4Forbidden
         );
         assert_eq!(
-            evaluate_access(&xff_headers("::192.0.2.1"), v6_peer, true),
+            evaluate_access(&xff_headers("::192.0.2.1"), v6_peer, &ranges),
             AccessDecision::Ipv4Forbidden
         );
         // 上書き型 XFF の末尾が compatible 形式でも同样的に拒否する。
         assert_eq!(
-            evaluate_access(&xff_headers("2001:db8::a, ::192.0.2.1"), v6_peer, true),
+            evaluate_access(&xff_headers("2001:db8::a, ::192.0.2.1"), v6_peer, &ranges),
             AccessDecision::Ipv4Forbidden
         );
     }
@@ -561,33 +627,34 @@ mod tests {
     fn evaluate_access_decisions() {
         let v6_peer: IpAddr = "2001:db8::9".parse().unwrap();
         let v4_peer: IpAddr = "203.0.113.9".parse().unwrap();
+        let ranges = trusted_ranges(&[v6_peer]);
 
         // 非信頼ピア: XFF は無視し、ピアが IPv6 なら許可
         assert_eq!(
-            evaluate_access(&xff_headers("203.0.113.1"), v6_peer, false),
+            evaluate_access(&xff_headers("203.0.113.1"), v6_peer, &[]),
             AccessDecision::Allowed(v6_peer)
         );
         // 非信頼ピア: パブリック IPv4 は拒否
         assert_eq!(
-            evaluate_access(&HeaderMap::new(), v4_peer, false),
+            evaluate_access(&HeaderMap::new(), v4_peer, &[]),
             AccessDecision::Ipv4Forbidden
         );
         // 信頼済みピア: XFF 解決不能は fail-closed
         assert_eq!(
-            evaluate_access(&HeaderMap::new(), v6_peer, true),
+            evaluate_access(&HeaderMap::new(), v6_peer, &ranges),
             AccessDecision::UnverifiedClient
         );
         assert_eq!(
-            evaluate_access(&xff_headers("not-an-ip"), v6_peer, true),
+            evaluate_access(&xff_headers("not-an-ip"), v6_peer, &ranges),
             AccessDecision::UnverifiedClient
         );
-        // 信頼済みピア: 末尾の XFF 値で判定（mapped IPv4 は拒否、IPv6 は許可）
+        // 信頼済みピア: 最右端の非信頼 XFF 値で判定（mapped IPv4 は拒否、IPv6 は許可）
         assert_eq!(
-            evaluate_access(&xff_headers("::ffff:203.0.113.1"), v6_peer, true),
+            evaluate_access(&xff_headers("::ffff:203.0.113.1"), v6_peer, &ranges),
             AccessDecision::Ipv4Forbidden
         );
         assert_eq!(
-            evaluate_access(&xff_headers("2001:db8::5"), v6_peer, true),
+            evaluate_access(&xff_headers("2001:db8::5"), v6_peer, &ranges),
             AccessDecision::Allowed("2001:db8::5".parse().unwrap())
         );
     }

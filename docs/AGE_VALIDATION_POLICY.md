@@ -36,7 +36,7 @@ generated:
    - 有効な年齢/地域ポリシー設定値は常に公開可能な非秘密情報として扱う。
    - サーバーは認証不要の `GET /policy/age` で `AgePolicy::public_settings()`（`settings_always_public=true` を含む）を返す。
    - 公開対象はしきい値・国別上書き・対象地域・適用モード・明示設定状態・注記などのポリシー設定値に限る。`JWT_SECRET`, `JWT_RSA_PRIVATE_KEY_PEM`, `OIDC_CLIENT_SECRET`,
-     `PAYMENT_RECEIVING_XPRV`, `PINATA_JWT`, DBトークン/認証情報その他の秘密情報は公開・ログ出力・応答に含めない。
+     `PAYMENT_RECEIVING_XPUB`, `PINATA_JWT`, DBトークン/認証情報その他の秘密情報は公開・ログ出力・応答に含めない。
 
 ## 2. 現行実装
 

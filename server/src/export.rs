@@ -8,7 +8,7 @@ use libsql::Connection;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-use crate::{AppError, AppState, AuthClaims, begin_write_tx};
+use crate::{AppError, AppState, AuthClaims, begin_read_tx};
 
 // ---------------------------------------------------------------------------
 // R5-04: データ主体による自身のデータのエクスポート（GET /me/export）
@@ -17,6 +17,28 @@ use crate::{AppError, AppState, AuthClaims, begin_write_tx};
 // 他人の行が混入しないようにする。セッション / トークン識別子・署名鍵は
 // レスポンス型に存在しないため、JSON へ出力されない。
 // ---------------------------------------------------------------------------
+
+/// `/me/export` の1テーブルあたりの行数上限。
+///
+/// 全行を無制限に Vec 展開すると大量データ保有者のエクスポートで
+/// OOM になり得るため、各クエリは `LIMIT ?`（上限 + 1 行）で取得し、
+/// 上限超過は黙って切り捨てず 413 で拒否する（データ主体の完全な
+/// エクスポート権を部分データで代替しない）。
+pub const MAX_EXPORT_ROWS_PER_TABLE: i64 = 10_000;
+
+/// `/me/export` の全テーブル合計行数上限（12 表合算）。
+pub const MAX_EXPORT_TOTAL_ROWS: usize = 50_000;
+
+/// SQL の `LIMIT ?` バインド値（上限 + 1 行で超過を検出する）。
+fn export_row_limit() -> i64 {
+    MAX_EXPORT_ROWS_PER_TABLE + 1
+}
+
+fn export_limit_error() -> AppError {
+    AppError::PayloadTooLarge(format!(
+        "export exceeds the per-table row limit of {MAX_EXPORT_ROWS_PER_TABLE} rows"
+    ))
+}
 
 /// `GET /me/export` のトップレベルレスポンス。
 ///
@@ -141,7 +163,7 @@ pub struct ExportedVote {
     pub voted_at: Option<String>,
 }
 
-/// payment_orders 行のエクスポート表現。xprv / JWT 等の秘密情報は保持しない。
+/// payment_orders 行のエクスポート表現。決済鍵（xpub を含む設定値）/ JWT 等の秘密情報は保持しない。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExportedPaymentOrder {
     pub order_id: String,
@@ -204,8 +226,8 @@ async fn export_users(db: &Connection, sub: &str) -> Result<Vec<ExportedUser>, A
     let mut rows = db
         .query(
             "SELECT user_hash, public_key_der, is_banned, banned_at, ban_until
-             FROM users WHERE user_hash = ?",
-            libsql::params![sub.to_string()],
+             FROM users WHERE user_hash = ? LIMIT ?",
+            libsql::params![sub.to_string(), export_row_limit()],
         )
         .await?;
     let mut items = Vec::new();
@@ -218,6 +240,9 @@ async fn export_users(db: &Connection, sub: &str) -> Result<Vec<ExportedUser>, A
             ban_until: row.get(4)?,
         });
     }
+    if items.len() > MAX_EXPORT_ROWS_PER_TABLE as usize {
+        return Err(export_limit_error());
+    }
     Ok(items)
 }
 
@@ -227,8 +252,8 @@ async fn export_contents(db: &Connection, sub: &str) -> Result<Vec<ExportedConte
         .query(
             "SELECT cid, \"type\", owner_hash, checksum, status, price, created_at,
                     title, description, tags
-             FROM contents WHERE owner_hash = ? ORDER BY created_at, cid",
-            libsql::params![sub.to_string()],
+             FROM contents WHERE owner_hash = ? ORDER BY created_at, cid LIMIT ?",
+            libsql::params![sub.to_string(), export_row_limit()],
         )
         .await?;
     let mut items = Vec::new();
@@ -246,6 +271,9 @@ async fn export_contents(db: &Connection, sub: &str) -> Result<Vec<ExportedConte
             tags: row.get(9)?,
         });
     }
+    if items.len() > MAX_EXPORT_ROWS_PER_TABLE as usize {
+        return Err(export_limit_error());
+    }
     Ok(items)
 }
 
@@ -254,8 +282,8 @@ async fn export_favorites(db: &Connection, sub: &str) -> Result<Vec<ExportedFavo
     let mut rows = db
         .query(
             "SELECT id, user_hash, cid, created_at
-             FROM favorites WHERE user_hash = ? ORDER BY id",
-            libsql::params![sub.to_string()],
+             FROM favorites WHERE user_hash = ? ORDER BY id LIMIT ?",
+            libsql::params![sub.to_string(), export_row_limit()],
         )
         .await?;
     let mut items = Vec::new();
@@ -266,6 +294,9 @@ async fn export_favorites(db: &Connection, sub: &str) -> Result<Vec<ExportedFavo
             cid: row.get(2)?,
             created_at: row.get(3)?,
         });
+    }
+    if items.len() > MAX_EXPORT_ROWS_PER_TABLE as usize {
+        return Err(export_limit_error());
     }
     Ok(items)
 }
@@ -278,8 +309,8 @@ async fn export_transactions(
     let mut rows = db
         .query(
             "SELECT tx_id, cid, sender_hash, receiver_hash, amount, tx_hash, created_at
-             FROM transactions WHERE sender_hash = ? OR receiver_hash = ? ORDER BY tx_id",
-            libsql::params![sub.to_string(), sub.to_string()],
+             FROM transactions WHERE sender_hash = ? OR receiver_hash = ? ORDER BY tx_id LIMIT ?",
+            libsql::params![sub.to_string(), sub.to_string(), export_row_limit()],
         )
         .await?;
     let mut items = Vec::new();
@@ -294,6 +325,9 @@ async fn export_transactions(
             created_at: row.get(6)?,
         });
     }
+    if items.len() > MAX_EXPORT_ROWS_PER_TABLE as usize {
+        return Err(export_limit_error());
+    }
     Ok(items)
 }
 
@@ -302,8 +336,8 @@ async fn export_signatures(db: &Connection, sub: &str) -> Result<Vec<ExportedSig
     let mut rows = db
         .query(
             "SELECT signature_id, target_id, signer_hash, signature_blob, algorithm, created_at
-             FROM signatures WHERE signer_hash = ? ORDER BY signature_id",
-            libsql::params![sub.to_string()],
+             FROM signatures WHERE signer_hash = ? ORDER BY signature_id LIMIT ?",
+            libsql::params![sub.to_string(), export_row_limit()],
         )
         .await?;
     let mut items = Vec::new();
@@ -316,6 +350,9 @@ async fn export_signatures(db: &Connection, sub: &str) -> Result<Vec<ExportedSig
             algorithm: row.get(4)?,
             created_at: row.get(5)?,
         });
+    }
+    if items.len() > MAX_EXPORT_ROWS_PER_TABLE as usize {
+        return Err(export_limit_error());
     }
     Ok(items)
 }
@@ -332,8 +369,8 @@ async fn export_content_audit(
              FROM content_audit_log
              WHERE changed_by = ?
                 OR cid IN (SELECT cid FROM contents WHERE owner_hash = ?)
-             ORDER BY log_id",
-            libsql::params![sub.to_string(), sub.to_string()],
+             ORDER BY log_id LIMIT ?",
+            libsql::params![sub.to_string(), sub.to_string(), export_row_limit()],
         )
         .await?;
     let mut items = Vec::new();
@@ -350,6 +387,9 @@ async fn export_content_audit(
             created_at: row.get(8)?,
         });
     }
+    if items.len() > MAX_EXPORT_ROWS_PER_TABLE as usize {
+        return Err(export_limit_error());
+    }
     Ok(items)
 }
 
@@ -362,8 +402,8 @@ async fn export_reports(db: &Connection, sub: &str) -> Result<Vec<ExportedReport
                     r.deadline_at, r.concluded_at, r.appeal_of
              FROM reports r
              JOIN contents c ON c.cid = r.target_cid
-             WHERE c.owner_hash = ? ORDER BY r.report_id",
-            libsql::params![sub.to_string()],
+             WHERE c.owner_hash = ? ORDER BY r.report_id LIMIT ?",
+            libsql::params![sub.to_string(), export_row_limit()],
         )
         .await?;
     let mut items = Vec::new();
@@ -378,6 +418,9 @@ async fn export_reports(db: &Connection, sub: &str) -> Result<Vec<ExportedReport
             appeal_of: row.get(6)?,
         });
     }
+    if items.len() > MAX_EXPORT_ROWS_PER_TABLE as usize {
+        return Err(export_limit_error());
+    }
     Ok(items)
 }
 
@@ -386,8 +429,8 @@ async fn export_votes(db: &Connection, sub: &str) -> Result<Vec<ExportedVote>, A
     let mut rows = db
         .query(
             "SELECT vote_id, report_id, voter_hash, vote_result, voted_at
-             FROM votes WHERE voter_hash = ? ORDER BY vote_id",
-            libsql::params![sub.to_string()],
+             FROM votes WHERE voter_hash = ? ORDER BY vote_id LIMIT ?",
+            libsql::params![sub.to_string(), export_row_limit()],
         )
         .await?;
     let mut items = Vec::new();
@@ -399,6 +442,9 @@ async fn export_votes(db: &Connection, sub: &str) -> Result<Vec<ExportedVote>, A
             vote_result: row.get(3)?,
             voted_at: row.get(4)?,
         });
+    }
+    if items.len() > MAX_EXPORT_ROWS_PER_TABLE as usize {
+        return Err(export_limit_error());
     }
     Ok(items)
 }
@@ -413,8 +459,8 @@ async fn export_payment_orders(
             "SELECT order_id, ppid, chain_id, wallet_address, recipient_address, amount_wei,
                     status, tx_hash, log_index, block_number, confirmations, expires_at,
                     created_at, updated_at, cid, wallet_bound, derivation_index
-             FROM payment_orders WHERE ppid = ? ORDER BY created_at, order_id",
-            libsql::params![sub.to_string()],
+             FROM payment_orders WHERE ppid = ? ORDER BY created_at, order_id LIMIT ?",
+            libsql::params![sub.to_string(), export_row_limit()],
         )
         .await?;
     let mut items = Vec::new();
@@ -439,6 +485,9 @@ async fn export_payment_orders(
             derivation_index: row.get(16)?,
         });
     }
+    if items.len() > MAX_EXPORT_ROWS_PER_TABLE as usize {
+        return Err(export_limit_error());
+    }
     Ok(items)
 }
 
@@ -451,8 +500,8 @@ async fn export_governance_audit(
         .query(
             "SELECT log_id, action, target, actor_hash, reason, details, created_at
              FROM governance_audit_log
-             WHERE target = ? OR actor_hash = ? ORDER BY log_id",
-            libsql::params![sub.to_string(), sub.to_string()],
+             WHERE target = ? OR actor_hash = ? ORDER BY log_id LIMIT ?",
+            libsql::params![sub.to_string(), sub.to_string(), export_row_limit()],
         )
         .await?;
     let mut items = Vec::new();
@@ -467,6 +516,9 @@ async fn export_governance_audit(
             created_at: row.get(6)?,
         });
     }
+    if items.len() > MAX_EXPORT_ROWS_PER_TABLE as usize {
+        return Err(export_limit_error());
+    }
     Ok(items)
 }
 
@@ -478,8 +530,8 @@ async fn export_refresh_tokens(
     let mut rows = db
         .query(
             "SELECT sub, expires_at, used_at, created_at
-             FROM refresh_tokens WHERE sub = ? ORDER BY created_at, expires_at",
-            libsql::params![sub.to_string()],
+             FROM refresh_tokens WHERE sub = ? ORDER BY created_at, expires_at LIMIT ?",
+            libsql::params![sub.to_string(), export_row_limit()],
         )
         .await?;
     let mut items = Vec::new();
@@ -491,6 +543,9 @@ async fn export_refresh_tokens(
             created_at: row.get(3)?,
         });
     }
+    if items.len() > MAX_EXPORT_ROWS_PER_TABLE as usize {
+        return Err(export_limit_error());
+    }
     Ok(items)
 }
 
@@ -501,8 +556,8 @@ async fn export_revoked_subs(
 ) -> Result<Vec<ExportedRevokedSub>, AppError> {
     let mut rows = db
         .query(
-            "SELECT sub, revoked_at, updated_at FROM revoked_subs WHERE sub = ?",
-            libsql::params![sub.to_string()],
+            "SELECT sub, revoked_at, updated_at FROM revoked_subs WHERE sub = ? LIMIT ?",
+            libsql::params![sub.to_string(), export_row_limit()],
         )
         .await?;
     let mut items = Vec::new();
@@ -512,6 +567,9 @@ async fn export_revoked_subs(
             revoked_at: row.get(1)?,
             updated_at: row.get(2)?,
         });
+    }
+    if items.len() > MAX_EXPORT_ROWS_PER_TABLE as usize {
+        return Err(export_limit_error());
     }
     Ok(items)
 }
@@ -530,7 +588,7 @@ async fn collect_export_snapshot(
         !db.is_autocommit(),
         "export queries must run inside a read transaction"
     );
-    Ok(DataExport {
+    let export = DataExport {
         version: 1,
         generated_at,
         sub: sub.to_string(),
@@ -546,7 +604,27 @@ async fn collect_export_snapshot(
         governance_audit_log: export_governance_audit(db, sub).await?,
         refresh_tokens: export_refresh_tokens(db, sub).await?,
         revoked_subs: export_revoked_subs(db, sub).await?,
-    })
+    };
+    // 各テーブル上限に加えて合計行数でもメモリ展開量を抑える。
+    // 超過時は部分データを返さず 413 で拒否する（各テーブル取得と同じ契約）。
+    let total_rows = export.users.len()
+        + export.contents.len()
+        + export.favorites.len()
+        + export.transactions.len()
+        + export.signatures.len()
+        + export.content_audit_log.len()
+        + export.reports.len()
+        + export.votes.len()
+        + export.payment_orders.len()
+        + export.governance_audit_log.len()
+        + export.refresh_tokens.len()
+        + export.revoked_subs.len();
+    if total_rows > MAX_EXPORT_TOTAL_ROWS {
+        return Err(AppError::PayloadTooLarge(format!(
+            "export exceeds the total row limit of {MAX_EXPORT_TOTAL_ROWS} rows"
+        )));
+    }
+    Ok(export)
 }
 
 /// R5-04: `GET /me/export`。認証済みのデータ主体が自身の全データを JSON で取得する。
@@ -559,30 +637,22 @@ pub async fn me_export(
 ) -> Result<Response, AppError> {
     let sub = claims.sub.as_str();
 
-    // 12 表の読み取りを単一のトランザクション（libsql の
-    // `Connection::transaction()` = BEGIN DEFERRED）で包む。読み取り専用でも
-    // 共有 Connection は同時に 1 つの BEGIN しか保持できないため、
-    // 書き込みと同じ write_lock を取得して BEGIN を直列化する。
-    // これによりアップロード等の書き込みトランザクションと並行しても
-    // "cannot start a transaction within a transaction" による 500 にならず、
-    // 書き込み完了を待ってからエクスポートが開始される。
-    // ガードは tx より後にドロップされるため、コミット／ロールバック完了まで
-    // ロックが保持される。
-    let (_write_guard, tx) = begin_write_tx(&state.db).await?;
+    // 12 表の読み取りを単一のトランザクション（BEGIN DEFERRED）で包む。
+    // 読取プール接続で開始するため、書き込み側の write_lock を占有せず、
+    // WAL 下では書き込みトランザクション実行中でもコミット済みスナップショット
+    // をそのまま読める（未コミット行は見えない）。
+    // 書き込み接続を共用する構成（in-memory テスト）では begin_read_tx が
+    // 従来どおり write_lock 配下で開始し、書き込み完了を待ってから始まる。
+    let tx = begin_read_tx(&state).await?;
 
     // トランザクション開始直後の時刻をメタデータとし、各テーブル読取時刻とのずれを防ぐ。
     let generated_at = chrono::Utc::now().to_rfc3339();
     let export = collect_export_snapshot(&tx, sub, generated_at).await?;
 
     // 読み取りのみだが明示的にコミットしてトランザクションを終了する。
-    // 途中のクエリがエラーを返して `?` で早期 return した場合、
-    // libsql::Transaction の Drop が内側の local::Transaction
-    // （DropBehavior::Rollback）を破棄し、ROLLBACK が実行される。
-    // tx の終了後に _write_guard がドロップされ write_lock が解放されるため、
-    // 中途半端なトランザクションや共有ロックは残らない。
-    tx.commit()
-        .await
-        .map_err(|e| AppError::Internal(format!("Transaction commit failed: {}", e)))?;
+    // 途中のクエリがエラーを返して `?` で早期 return した場合は Drop が ROLLBACK し、
+    // checkout ガードと（共用時）write_lock も解放される。
+    tx.commit().await?;
 
     let mut response = Json(export).into_response();
     let headers = response.headers_mut();

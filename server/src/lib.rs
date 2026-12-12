@@ -8,6 +8,9 @@ mod oidc;
 mod payments;
 mod verified_age;
 
+// 設定診断 CLI（bin/doctor.rs）が決済 xpub の起動時検証を単一情報源で参照するための再エクスポート。
+pub use payments::receiving_xpub_startup_error;
+
 // 設定診断 CLI（bin/doctor.rs）と時刻検証で同じ定数・判定を参照するための再エクスポート。
 pub use oidc::{
     CLOCK_SKEW_MAX_SECS, CLOCK_SKEW_MIN_SECS, DEFAULT_CLOCK_SKEW_SECS, MAX_AUTH_AGE_MAX_SECS,
@@ -163,6 +166,12 @@ pub(crate) fn sha256_hex(data: impl AsRef<[u8]>) -> String {
 #[derive(Clone)]
 pub struct AppState {
     pub db: Arc<Connection>,
+    /// 読取専用コネクションプール。書き込み用 `db` とは別接続であり、
+    /// ローカル DB の WAL モード下では書き込みトランザクションと並行して
+    /// スナップショットを読める。書き込み接続を共用する構成
+    /// （in-memory テスト等）ではプール側が共用である旨を持ち、
+    /// 読取開始時に write_lock へフォールバックする（`begin_read_tx` 参照）。
+    pub read_db: ReadDbPool,
     pub http_client: Client,
     /// JWT の署名・検証鍵。起動時に確定し、ヘッダからは選ばせない。
     pub jwt_keys: Arc<jwt::JwtKeys>,
@@ -185,8 +194,9 @@ pub struct AppState {
     pub ipfs_max_attempts: usize,
     /// JPYC 注文の受取アドレス。未設定時は注文作成を 501 で拒否する。
     pub payment_receiving_address: Option<String>,
-    /// BIP44 派生用の xprv。設定時は注文ごとの受取アドレスを派生する。
-    pub payment_receiving_xprv: Option<String>,
+    /// BIP44 派生用のアカウント階層 xpub。設定時は注文ごとの受取アドレスを派生する。
+    /// 秘密拡張鍵（xprv）は保持しない（xpub のみを受け付け、xprv は起動時に拒否する）。
+    pub payment_receiving_xpub: Option<String>,
     /// チェーン上の送金を検証する境界。未設定時は検証 API を 501 で拒否する。
     pub payment_verifier: Option<Arc<dyn payments::PaymentVerifier>>,
     /// OIDC/JPKI 認証の設定。未設定時は OIDC エンドポイントを 501 で拒否する。
@@ -210,6 +220,134 @@ pub struct AppState {
     /// `/auth/refresh` の Origin 完全一致検証に使う許可オリジン。
     /// `build_router` が `allowed_origins()` の結果を格納する。
     pub allowed_origins: Vec<HeaderValue>,
+}
+
+/// 読取専用コネクションプール。
+///
+/// libSQL の `Connection` は同時に 1 つのトランザクションしか保持できないため、
+/// 読取スナップショットを並行させるには接続自体を分離する必要がある。
+/// プールから接続を checkout し、ガードの Drop で返却する。返却前の接続は
+/// 他の読取トランザクションへ渡らないため、1 接続 1 トランザクションが保たれる。
+/// 本番（ローカルファイル DB / リモート DB）では [`ReadDbPool::separate`] で
+/// 書き込み接続とは別の接続を複数用意し、WAL 下の並行読みを可能にする。
+/// in-memory DB は接続ごとに別 DB になるため、テストでは書き込み接続を
+/// 共用する [`ReadDbPool::single_shared`] を使い、読取側は write_lock へ
+/// フォールバックして従来の直列化を維持する。
+#[derive(Clone)]
+pub struct ReadDbPool {
+    inner: Arc<ReadDbPoolInner>,
+}
+
+struct ReadDbPoolInner {
+    /// 返却済み（未使用）接続の空きスタック。checkout 中の接続は含まれない。
+    free: Mutex<Vec<Arc<Connection>>>,
+    /// 接続返却時に 1 人の待機者を起こす通知。
+    available: tokio::sync::Notify,
+    /// プール接続が書き込み接続と同一コネクションを共用する構成か。
+    /// 真の場合、読取トランザクションは書き込みと直列化するため
+    /// write_lock の取得が必須になる（`begin_read_tx` が参照する）。
+    shares_write_connection: bool,
+    /// 生成時に渡された接続の総数（checkout 中も変わらない）。
+    total: usize,
+}
+
+/// プールから checkout した接続のガード。Drop で接続をプールへ返却する。
+pub struct ReadDbPoolGuard {
+    inner: Arc<ReadDbPoolInner>,
+    connection: Option<Arc<Connection>>,
+}
+
+impl ReadDbPoolGuard {
+    /// checkout した接続（返却前のみ有効な借用）。
+    pub fn connection(&self) -> &Arc<Connection> {
+        self.connection
+            .as_ref()
+            .expect("pool guard used after its connection was returned")
+    }
+}
+
+impl Drop for ReadDbPoolGuard {
+    fn drop(&mut self) {
+        if let Some(connection) = self.connection.take() {
+            if let Ok(mut free) = self.inner.free.lock() {
+                free.push(connection);
+            }
+            self.inner.available.notify_one();
+        }
+    }
+}
+
+impl ReadDbPool {
+    fn new(connections: Vec<Arc<Connection>>, shares_write_connection: bool) -> Self {
+        assert!(
+            !connections.is_empty(),
+            "read pool must have at least one connection"
+        );
+        let total = connections.len();
+        Self {
+            inner: Arc::new(ReadDbPoolInner {
+                free: Mutex::new(connections),
+                available: tokio::sync::Notify::new(),
+                shares_write_connection,
+                total,
+            }),
+        }
+    }
+
+    /// 書き込み接続と同一コネクションを共用する単一接続プール（テスト用）。
+    ///
+    /// in-memory DB では別接続は別 DB として見えるため、書き込みを
+    /// 確実に見せるには共用が必須である。読取トランザクションは
+    /// `begin_read_tx` が write_lock 配下で開始する。
+    pub fn single_shared(connection: Arc<Connection>) -> Self {
+        Self::new(vec![connection], true)
+    }
+
+    /// 書き込み接続とは別の接続からなるプール（本番用）。
+    ///
+    /// ローカル DB では WAL により書き込みトランザクションと並行して
+    /// 読め、リモート DB でも同一 Database への別接続として同様に分離できる。
+    pub fn separate(connections: Vec<Arc<Connection>>) -> Self {
+        Self::new(connections, false)
+    }
+
+    /// プールに登録された接続の総数。
+    pub fn connection_count(&self) -> usize {
+        self.inner.total
+    }
+
+    /// プール接続が書き込み接続と同一コネクションを共用する構成か。
+    fn shares_write_connection(&self) -> bool {
+        self.inner.shares_write_connection
+    }
+
+    /// 空き接続を 1 つ checkout する。全接続が使用中なら返却を待つ。
+    pub async fn acquire(&self) -> Result<ReadDbPoolGuard, AppError> {
+        loop {
+            {
+                let mut free = self
+                    .inner
+                    .free
+                    .lock()
+                    .map_err(|_| AppError::Internal("read pool is poisoned".to_string()))?;
+                if let Some(connection) = free.pop() {
+                    return Ok(ReadDbPoolGuard {
+                        inner: Arc::clone(&self.inner),
+                        connection: Some(connection),
+                    });
+                }
+            }
+            // 通知の取りこぼしを防ぐため、待機登録（enable）してから再確認する。
+            // 返却が「空確認後・enable 前」に起きても notify_one の許可が残り、
+            // enable が真を返して即座に再確認へ戻る。
+            let notified = self.inner.available.notified();
+            tokio::pin!(notified);
+            if notified.as_mut().enable() {
+                continue;
+            }
+            notified.await;
+        }
+    }
 }
 
 impl Drop for AppState {
@@ -262,6 +400,14 @@ async fn reject_oversized_body(
     next.run(request).await
 }
 
+/// レート制限キーの最大エントリ数。超過時は古いキーを掃除し、それでも
+/// 上限を下回らなければ新規・既存によらず拒否する（fail-closed）。
+pub const MAX_RATE_LIMIT_KEYS: usize = 10_000;
+
+/// レート制限キーの独立 sweep 周期。`MODERATION_FINALIZE_INTERVAL_SECS`
+/// （bulk の確定・purge 用、最大 3600 秒）には依存させない。
+pub const RATE_LIMIT_SWEEP_INTERVAL: Duration = Duration::from_secs(60);
+
 /// IP 単位のレート制限（GCRA）と同時実行上限の状態。
 /// 開発用モック認証時は `None` とし、テストからは `Some` を注入できる。
 pub struct RateLimitState {
@@ -270,7 +416,35 @@ pub struct RateLimitState {
         governor::state::keyed::DefaultKeyedStateStore<String>,
         governor::clock::DefaultClock,
     >,
-    pub concurrency: Arc<tokio::sync::Semaphore>,
+    /// 一般 API 系の同時実行セマフォ（`MAX_CONCURRENT_REQUESTS`）。
+    pub api_concurrency: Arc<tokio::sync::Semaphore>,
+    /// IPFS 等の外部取得系専用セマフォ（`MAX_CONCURRENT_EXTERNAL_REQUESTS`）。
+    /// 外部取得はタイムアウト再試行で長時間 permit を保持し得るため、
+    /// 一般 API のセマフォと分離して飢餓を防ぐ。
+    pub external_fetch_concurrency: Arc<tokio::sync::Semaphore>,
+    /// `limiter` が保持できるキーの上限（[`MAX_RATE_LIMIT_KEYS`]）。
+    pub max_keys: usize,
+}
+
+impl RateLimitState {
+    pub fn new(
+        limiter: governor::RateLimiter<
+            String,
+            governor::state::keyed::DefaultKeyedStateStore<String>,
+            governor::clock::DefaultClock,
+        >,
+        api_concurrency_permits: usize,
+        external_fetch_concurrency_permits: usize,
+    ) -> Self {
+        Self {
+            limiter,
+            api_concurrency: Arc::new(tokio::sync::Semaphore::new(api_concurrency_permits)),
+            external_fetch_concurrency: Arc::new(tokio::sync::Semaphore::new(
+                external_fetch_concurrency_permits,
+            )),
+            max_keys: MAX_RATE_LIMIT_KEYS,
+        }
+    }
 }
 
 /// 数値系 env の受理範囲。起動時警告（`numeric_env_value_in_range`）と実パーサが
@@ -297,7 +471,9 @@ pub fn rate_limit_per_min(env_value: Option<&str>) -> u32 {
         .unwrap_or(DEFAULT)
 }
 
-/// `MAX_CONCURRENT_REQUESTS` を解析する。未設定・不正値・範囲外は既定の 16。
+/// `MAX_CONCURRENT_REQUESTS`（および外部取得系の
+/// `MAX_CONCURRENT_EXTERNAL_REQUESTS`）を解析する。
+/// 未設定・不正値・範囲外は既定の 16。
 pub fn max_concurrent_requests(env_value: Option<&str>) -> usize {
     const DEFAULT: usize = 16;
     let (min, max) = MAX_CONCURRENT_REQUESTS_BOUNDS;
@@ -406,12 +582,77 @@ pub struct Metrics {
 /// `X-Forwarded-For` を解決して extensions に格納したクライアント IP を優先する。
 /// 未設定時は接続元ピアを使う（network が動かない経路のフォールバック）。
 fn rate_limit_key(peer: std::net::IpAddr, request: &axum::extract::Request) -> String {
-    request
+    let ip = request
         .extensions()
         .get::<std::net::IpAddr>()
         .copied()
-        .unwrap_or(peer)
-        .to_string()
+        .unwrap_or(peer);
+    rate_limit_key_for_ip(ip)
+}
+
+/// IPv6 は /64 プレフィックスへマスクしてキーを作る。
+///
+/// /128 のままでは、同一 /64 を割り当てられたクライアントが末尾を
+/// 回転させるだけで新しいバケットを無制限に得られる（レート制限
+/// バイパス）うえ、キーマップが単調に増え続ける。/64 は ISP 等の
+/// 標準割当て単位であり、同一加入者内でのサフィックス回転を無効化
+/// する。トレードオフとして同一 /64 の正当な複数クライアントは
+/// バケットを共有する。IPv4 は従来どおり /32 文字列とする。
+/// mapped / compatible 形式は IPv4 へ正規化してから判定する。
+fn rate_limit_key_for_ip(ip: std::net::IpAddr) -> String {
+    match network::canonical_ip(ip) {
+        std::net::IpAddr::V6(v6) => {
+            const IPV6_RATE_LIMIT_KEY_MASK: u128 = u128::MAX << 64;
+            std::net::IpAddr::V6(std::net::Ipv6Addr::from(
+                u128::from(v6) & IPV6_RATE_LIMIT_KEY_MASK,
+            ))
+            .to_string()
+        }
+        v4 => v4.to_string(),
+    }
+}
+
+/// キー数が上限以上なら古いキーを掃除し、それでも上限を下回らなければ
+/// `true`（拒否）を返す。キー値そのものはログ・メトリクスへ出さない。
+fn rate_limit_key_cap_exceeded(limit: &RateLimitState, metrics: &Metrics) -> bool {
+    if limit.limiter.len() < limit.max_keys {
+        return false;
+    }
+    sweep_rate_limiter_keys(Some(limit), metrics);
+    limit.limiter.len() >= limit.max_keys
+}
+
+/// 外部取得系（IPFS ゲートウェイ取得・Pinata ピン留め）を伴うリクエストか。
+///
+/// - `GET|HEAD /content/{cid}`: `get_content` が IPFS ゲートウェイを
+///   順に試行する（長時間 permit を保持し得る）。
+/// - `POST /content/upload`: `upload_content` が Pinata へピンを作る。
+///
+/// `/content/{cid}/audit|favorite|support` と一覧 `GET /content` は
+/// DB のみの処理のため一般 API 系に分類する。
+fn is_external_fetch_request(method: &axum::http::Method, path: &str) -> bool {
+    use axum::http::Method;
+    if path == "/content/upload" {
+        return *method == Method::POST;
+    }
+    if *method != Method::GET && *method != Method::HEAD {
+        return false;
+    }
+    let mut segments = path.trim_start_matches('/').split('/');
+    matches!((segments.next(), segments.next(), segments.next()), (Some("content"), Some(cid), None) if !cid.is_empty())
+}
+
+/// リクエスト種別に応じた同時実行セマフォを選ぶ。
+fn concurrency_semaphore<'a>(
+    limit: &'a RateLimitState,
+    method: &axum::http::Method,
+    path: &str,
+) -> &'a Arc<tokio::sync::Semaphore> {
+    if is_external_fetch_request(method, path) {
+        &limit.external_fetch_concurrency
+    } else {
+        &limit.api_concurrency
+    }
 }
 
 /// IP 単位のレート制限と同時実行上限を適用するミドルウェア。
@@ -433,6 +674,13 @@ async fn rate_limit_middleware(
     if matches!(path, "/health" | "/ready" | "/metrics") {
         return next.run(request).await;
     }
+    if rate_limit_key_cap_exceeded(limit, &state.metrics) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({ "error": "rate limit exceeded" })),
+        )
+            .into_response();
+    }
     if limit
         .limiter
         .check_key(&rate_limit_key(peer.ip(), &request))
@@ -444,7 +692,8 @@ async fn rate_limit_middleware(
         )
             .into_response();
     }
-    let Ok(permit) = limit.concurrency.clone().try_acquire_owned() else {
+    let semaphore = concurrency_semaphore(limit, request.method(), path).clone();
+    let Ok(permit) = semaphore.try_acquire_owned() else {
         return (
             StatusCode::TOO_MANY_REQUESTS,
             Json(json!({ "error": "too many concurrent requests" })),
@@ -944,6 +1193,58 @@ pub(crate) async fn begin_write_tx(
     begin_write_tx_sql(db).await
 }
 
+/// 読取専用接続で `BEGIN DEFERRED` の単一スナップショットを開始する。
+///
+/// 本番の分離プールでは write_lock（`DB_WRITE_LOCKS`）を取得しないため、
+/// 書き込みトランザクション実行中でも WAL の旧スナップショットを読める。
+/// 書き込み接続を共用する構成（in-memory テスト等）では同一接続上に
+/// トランザクションが 1 つしか保持できないため、従来どおり write_lock
+/// 配下でのみ開始する（その場合だけ書き込み完了を待つ）。
+/// ガード類はフィールド宣言順にドロップされるため、`tx` を先に宣言し、
+/// ロールバック／コミット完了前に接続とロックを先に解放しない。
+pub(crate) struct ReadSnapshotTx {
+    tx: libsql::Transaction,
+    _pool_guard: ReadDbPoolGuard,
+    _write_guard: Option<tokio::sync::OwnedMutexGuard<()>>,
+}
+
+impl ReadSnapshotTx {
+    /// 読み取りのみのトランザクションを明示的に終了する。
+    /// 途中のクエリが `?` で早期 return した場合は Drop が ROLLBACK する。
+    pub(crate) async fn commit(self) -> Result<(), AppError> {
+        self.tx
+            .commit()
+            .await
+            .map_err(|e| AppError::Internal(format!("Transaction commit failed: {}", e)))
+    }
+}
+
+impl std::ops::Deref for ReadSnapshotTx {
+    type Target = Connection;
+
+    fn deref(&self) -> &Self::Target {
+        &self.tx
+    }
+}
+
+pub(crate) async fn begin_read_tx(state: &AppState) -> Result<ReadSnapshotTx, AppError> {
+    let pool_guard = state.read_db.acquire().await?;
+    let write_guard = if state.read_db.shares_write_connection() {
+        Some(write_lock(&state.db).await?.lock_owned().await)
+    } else {
+        None
+    };
+    let tx = pool_guard
+        .connection()
+        .transaction_with_behavior(libsql::TransactionBehavior::Deferred)
+        .await?;
+    Ok(ReadSnapshotTx {
+        tx,
+        _pool_guard: pool_guard,
+        _write_guard: write_guard,
+    })
+}
+
 #[derive(thiserror::Error, Debug)]
 pub enum AppError {
     #[error("Database error: {0}")]
@@ -958,6 +1259,9 @@ pub enum AppError {
     NotFound,
     #[error("Bad request: {0}")]
     BadRequest(String),
+    /// エクスポート等が上限を超えた場合。無制限に Vec 展開せず 413 で拒否する。
+    #[error("Payload too large: {0}")]
+    PayloadTooLarge(String),
     /// 既存CIDの再アップロード。新規ピンを作っていないため補償 unpin を走らせない。
     #[error("Content already exists")]
     ContentAlreadyExists,
@@ -999,6 +1303,7 @@ impl IntoResponse for AppError {
             AppError::Unauthorized(msg) => (StatusCode::UNAUTHORIZED, msg),
             AppError::NotFound => (StatusCode::NOT_FOUND, "Resource not found".to_string()),
             AppError::BadRequest(msg) => (StatusCode::BAD_REQUEST, msg),
+            AppError::PayloadTooLarge(msg) => (StatusCode::PAYLOAD_TOO_LARGE, msg),
             AppError::ContentAlreadyExists => (
                 StatusCode::BAD_REQUEST,
                 "Content already exists".to_string(),
@@ -1783,6 +2088,61 @@ pub(crate) async fn enable_foreign_keys(db: &Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// 本番の読取プールが保持する接続数。書き込みは単一ライターのまま維持し、
+/// 読取だけを複数接続で並行させる（WAL 下では読者が書き込みをブロックしない）。
+pub const READ_POOL_SIZE: usize = 4;
+
+/// 全接続共通の busy timeout。WAL 下でもチェックポイント等の一時競合で
+/// 即 `SQLITE_BUSY` にせず、短時間の待機で吸収する。
+pub const DB_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// ローカル接続へ WAL モードと busy_timeout を明示設定する。
+///
+/// `PRAGMA journal_mode=WAL` は DB ファイルへ永続化され、`query` で
+/// 結果行を受け取る必要がある（`execute` は行を返さない）。
+/// in-memory DB は WAL 化できないため `memory` のまま受理する。
+/// それ以外で WAL にならなかった場合は起動を止める（fail-closed）。
+/// 呼び出し側はトランザクション開始前に呼ぶこと（journal_mode は
+/// トランザクション中は変更できない）。
+pub(crate) async fn enable_wal_and_busy_timeout(db: &Connection) -> anyhow::Result<()> {
+    db.busy_timeout(DB_BUSY_TIMEOUT)?;
+    let mode = {
+        let mut rows = db.query("PRAGMA journal_mode=WAL", ()).await?;
+        match rows.next().await? {
+            Some(row) => row.get::<String>(0)?,
+            None => String::new(),
+        }
+    };
+    if mode.eq_ignore_ascii_case("wal") || mode.eq_ignore_ascii_case("memory") {
+        Ok(())
+    } else {
+        anyhow::bail!("failed to enable WAL journal mode (got {mode})")
+    }
+}
+
+/// WAL をメイン DB ファイルへチェックポイント（TRUNCATE）する。
+///
+/// graceful shutdown の末尾で呼び、停止時点で `-wal` に未適用データが
+/// 残らないようにする。バックアップ窓はサーバー停止後に
+/// `VACUUM INTO` でスナップショットを取るため、停止時の適用漏れは
+/// バックアップ内容には影響しないが、`.db` 本体だけを運ぶ運用や
+/// 復元側のサイドカー拒否（`-wal`/`-shm` が残っていれば拒否）と
+/// 整合させるために明示的に適用する。読者が残っていて TRUNCATE
+/// できない場合は busy をエラーとして返し、呼び出し側は警告に留める。
+pub(crate) async fn checkpoint_wal(db: &Connection) -> anyhow::Result<()> {
+    let mut rows = db.query("PRAGMA wal_checkpoint(TRUNCATE)", ()).await?;
+    match rows.next().await? {
+        Some(row) => {
+            let busy: i64 = row.get(0)?;
+            if busy != 0 {
+                anyhow::bail!("wal_checkpoint(TRUNCATE) is busy");
+            }
+            Ok(())
+        }
+        None => Ok(()),
+    }
+}
+
 /// 参照先が存在しない外部キー（孤立行）を検出し、可読な文字列で返す。
 ///
 /// 検出結果の扱い（本番 fail-closed / 開発 warn）は呼び出し側の
@@ -2032,6 +2392,17 @@ pub async fn run() -> anyhow::Result<()> {
         allow_mock_auth,
         allowed_origins_env.clone(),
     ));
+    // 決済 HD 派生は xpub のみを受け付ける。旧 PAYMENT_RECEIVING_XPRV の設定や
+    // PAYMENT_RECEIVING_XPUB への xprv 注入は、mock の有無にかかわらず起動拒否する
+    // （API サーバプロセスが秘密拡張鍵を保持しないための fail-closed）。
+    // 同じ EnvValue を後段の解決でも再利用し、環境変数の再読はしない。
+    let payment_xpub_env = common::env::read_env("PAYMENT_RECEIVING_XPUB");
+    let payment_xprv_env = common::env::read_env("PAYMENT_RECEIVING_XPRV");
+    if let Some(message) =
+        payments::receiving_xpub_startup_error(&payment_xpub_env, &payment_xprv_env)
+    {
+        config_errors.push(message);
+    }
     // ALLOW_MOCK_AUTH=1 と本番相当設定の併用は doctor の
     // mock_auth_with_production_config と同じ共有ヘルパで起動拒否する。
     // モック経由で任意 user_hash の JWT が発行される状態をここで防ぐ（値は非エコー）。
@@ -2096,23 +2467,47 @@ pub async fn run() -> anyhow::Result<()> {
     // sign_audit_export の database_token_from_env_value と同じ契約。
     let db_token = database_token_from_env_value(common::env::read_env("DATABASE_TOKEN"))?;
 
-    let db = if let Some(path) = &local_path {
-        let connection = Builder::new_local(path).build().await?.connect()?;
+    // 書き込み用接続と読取プールを分離する。同一 Database から複数接続を
+    // 開き、ローカル DB には WAL + busy_timeout を全接続へ明示設定する
+    // （journal_mode はファイル永続 + busy_timeout は接続単位のため両方必要）。
+    // in-memory DB は接続ごとに別 DB になるため、書き込み接続を共用する
+    // 単一接続プールへ倒し、読取側は write_lock で直列化する。
+    let (db, read_pool) = if let Some(path) = &local_path {
+        let database = Builder::new_local(path).build().await?;
+        let connection = database.connect()?;
+        enable_wal_and_busy_timeout(&connection).await?;
         // SQLite/libSQL の FK 制約はコネクション単位。migration より前に有効化する。
         // これにより 012_favorites の ON DELETE CASCADE などが本番でも効く。
         enable_foreign_keys(&connection).await?;
-        connection
+        let read_pool = if path == ":memory:" {
+            ReadDbPool::single_shared(Arc::new(connection.clone()))
+        } else {
+            let mut read_connections = Vec::with_capacity(READ_POOL_SIZE);
+            for _ in 0..READ_POOL_SIZE {
+                let read_connection = database.connect()?;
+                enable_wal_and_busy_timeout(&read_connection).await?;
+                enable_foreign_keys(&read_connection).await?;
+                read_connections.push(Arc::new(read_connection));
+            }
+            ReadDbPool::separate(read_connections)
+        };
+        (connection, read_pool)
     } else {
         // リモート DB では PRAGMA がコネクション単位で効かないため、書き込み側で
         // 参照整合性を担保する必要がある（単一ライター警告とは別に明示する）。
         warn!(
             "remote DB configured: `PRAGMA foreign_keys = ON` is per-connection and not enforced; ensure referential integrity at the writer"
         );
-        Builder::new_remote(db_url, db_token)
-            .build()
-            .await?
-            .connect()?
+        let database = Builder::new_remote(db_url, db_token).build().await?;
+        let connection = database.connect()?;
+        let mut read_connections = Vec::with_capacity(READ_POOL_SIZE);
+        for _ in 0..READ_POOL_SIZE {
+            read_connections.push(Arc::new(database.connect()?));
+        }
+        (connection, ReadDbPool::separate(read_connections))
     };
+    // 停止時チェックポイントの対象はローカルファイル DB のみ（in-memory / リモートは対象外）。
+    let db_is_local_file = local_path.as_deref().is_some_and(|path| path != ":memory:");
 
     // 単一ライター運用を起動時に強制する。ロックファイルを原子的に作成し、
     // 第二インスタンスの起動を fail-closed で拒否する。
@@ -2170,7 +2565,8 @@ pub async fn run() -> anyhow::Result<()> {
     let ipfs_timeout_env = common::env::read_env("IPFS_TIMEOUT_SECS");
     let ipfs_attempts_env = common::env::read_env("IPFS_MAX_ATTEMPTS");
     let payment_address_env = common::env::read_env("PAYMENT_RECEIVING_ADDRESS");
-    let payment_xprv_env = common::env::read_env("PAYMENT_RECEIVING_XPRV");
+    // PAYMENT_RECEIVING_XPUB / 旧 PAYMENT_RECEIVING_XPRV は設定フェーズ（DB 接触前）で
+    // 読み済みのため、ここでは再読しない。
 
     // IPFS の非 UTF-8 は固定文言の警告のうえ未設定として扱う（fail-closed）。
     let (gateways_value, warning) = env_value_for_use("IPFS_GATEWAYS", &ipfs_gateways_env);
@@ -2228,16 +2624,20 @@ pub async fn run() -> anyhow::Result<()> {
         tracing::info!("OIDC is not configured; JPKI OIDC endpoints are disabled");
     }
 
-    let (payment_xprv, warning) = env_value_for_use("PAYMENT_RECEIVING_XPRV", &payment_xprv_env);
+    // xpub の検証は設定フェーズの receiving_xpub_startup_error で確定済みであり、
+    // ここでの再検証は AppState へ秘密鍵を含めないための二段目の防御である。
+    let (payment_xpub, warning) = env_value_for_use("PAYMENT_RECEIVING_XPUB", &payment_xpub_env);
     if let Some(warning) = warning {
         warn!("{warning}");
     }
-    let payment_receiving_xprv = payment_xprv
-        .filter(|xprv| {
-            if payments::derive_receiving_address(xprv, 0).is_ok() {
+    let payment_receiving_xpub = payment_xpub
+        .map(str::trim)
+        .filter(|xpub| !xpub.is_empty())
+        .filter(|xpub| {
+            if payments::derive_receiving_address(xpub, 0).is_ok() {
                 true
             } else {
-                warn!("PAYMENT_RECEIVING_XPRV is invalid; HD derivation is disabled");
+                warn!("PAYMENT_RECEIVING_XPUB is invalid; HD derivation is disabled");
                 false
             }
         })
@@ -2331,17 +2731,26 @@ pub async fn run() -> anyhow::Result<()> {
         if let Some(warning) = concurrency_warning {
             warn!("{warning}");
         }
+        let external_concurrency_env = common::env::read_env("MAX_CONCURRENT_EXTERNAL_REQUESTS");
+        let (external_concurrency_input, external_concurrency_warning) = numeric_env_value_in_range(
+            "MAX_CONCURRENT_EXTERNAL_REQUESTS",
+            &external_concurrency_env,
+            MAX_CONCURRENT_REQUESTS_BOUNDS.0,
+            MAX_CONCURRENT_REQUESTS_BOUNDS.1,
+        );
+        if let Some(warning) = external_concurrency_warning {
+            warn!("{warning}");
+        }
         let per_min = rate_limit_per_min(rate_limit_input);
         let quota = governor::Quota::per_minute(
             NonZeroU32::new(per_min)
                 .unwrap_or_else(|| unreachable!("rate_limit_per_min returns a positive value")),
         );
-        Some(Arc::new(RateLimitState {
-            limiter: governor::RateLimiter::keyed(quota),
-            concurrency: Arc::new(tokio::sync::Semaphore::new(max_concurrent_requests(
-                concurrency_input,
-            ))),
-        }))
+        Some(Arc::new(RateLimitState::new(
+            governor::RateLimiter::keyed(quota),
+            max_concurrent_requests(concurrency_input),
+            max_concurrent_requests(external_concurrency_input),
+        )))
     };
 
     let oidc_timeout_env = common::env::read_env("OIDC_HTTP_TIMEOUT_SECS");
@@ -2356,6 +2765,7 @@ pub async fn run() -> anyhow::Result<()> {
     }
     let shared_state = Arc::new(AppState {
         db: Arc::new(db),
+        read_db: read_pool,
         http_client: build_http_client(oidc_http_timeout(oidc_timeout_input))
             .map_err(|e| anyhow::anyhow!("Failed to build HTTP client: {e}"))?,
         jwt_keys: Arc::new(jwt_keys),
@@ -2367,7 +2777,7 @@ pub async fn run() -> anyhow::Result<()> {
         ipfs_timeout,
         ipfs_max_attempts,
         payment_receiving_address,
-        payment_receiving_xprv,
+        payment_receiving_xpub,
         payment_verifier: None,
         oidc,
         revoked_sessions,
@@ -2389,6 +2799,8 @@ pub async fn run() -> anyhow::Result<()> {
     });
 
     let worker_db = Arc::clone(&shared_state.db);
+    // 停止時 WAL チェックポイント用。shared_state は build_router へ move されるため先に複製する。
+    let checkpoint_db = Arc::clone(&shared_state.db);
     let worker_oidc = shared_state.oidc.clone();
     let worker_metrics = Arc::clone(&shared_state.metrics);
     // 周期 purge が revoked_sessions の positive-only キャッシュも回収できるよう渡す。
@@ -2430,6 +2842,14 @@ pub async fn run() -> anyhow::Result<()> {
     tracing::info!("openIllustration Backend listening on {}", addr);
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(());
+    // レート制限キーの sweep は finalize 周期に依存させない独立タスクで回す
+    // （finalize が最大 3600 秒へ延びてもキー回収は RATE_LIMIT_SWEEP_INTERVAL）。
+    let rate_limit_sweeper = tokio::spawn(run_rate_limit_sweeper(
+        worker_rate_limit.clone(),
+        Arc::clone(&shutdown_metrics),
+        shutdown_rx.clone(),
+        RATE_LIMIT_SWEEP_INTERVAL,
+    ));
     let finalizer = tokio::spawn(run_moderation_finalizer_with_cleanup(
         worker_db,
         worker_oidc,
@@ -2482,6 +2902,21 @@ pub async fn run() -> anyhow::Result<()> {
             shutdown_metrics
                 .finalizer_failures
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    match rate_limit_sweeper.await {
+        Ok(()) => {}
+        Err(error) => {
+            tracing::error!("Rate limit sweeper task failed: {}", error);
+        }
+    }
+    // サーバー・周期タスク停止後に WAL をメイン DB へ適用する。
+    // バックアップ窓は停止後に VACUUM INTO を取るため失敗しても起動失敗にはせず、
+    // instance.lock 削除（バックアップ/復元側のサイドカー拒否の前提）より前に警告として残す。
+    if db_is_local_file {
+        match checkpoint_wal(&checkpoint_db).await {
+            Ok(()) => tracing::info!("WAL checkpoint completed before shutdown"),
+            Err(error) => tracing::warn!("WAL checkpoint failed during shutdown: {error}"),
         }
     }
     // ロックファイルを削除して次の起動を許可する。
@@ -3238,6 +3673,12 @@ fn sweep_rate_limiter_keys(rate_limit: Option<&RateLimitState>, metrics: &Metric
     };
     limit.limiter.retain_recent();
     limit.limiter.shrink_to_fit();
+    if limit.limiter.len() >= limit.max_keys {
+        tracing::warn!(
+            "Rate limiter key count at or above cap {} after sweep; rejecting new checks until keys expire",
+            limit.max_keys
+        );
+    }
     metrics.rate_limiter_keys.store(
         limit.limiter.len() as u64,
         std::sync::atomic::Ordering::Relaxed,
@@ -3245,6 +3686,30 @@ fn sweep_rate_limiter_keys(rate_limit: Option<&RateLimitState>, metrics: &Metric
     metrics
         .rate_limiter_sweeps
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// レート制限キー sweep 専用タスク。finalize 周期とは独立に
+/// `interval` ごとに回収する。停止シグナルで終了する。
+async fn run_rate_limit_sweeper(
+    rate_limit: Option<Arc<RateLimitState>>,
+    metrics: Arc<Metrics>,
+    mut shutdown: tokio::sync::watch::Receiver<()>,
+    interval: Duration,
+) {
+    let mut ticker = tokio::time::interval(interval);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    ticker.tick().await; // 起動直後の即時 tick は消費する
+    loop {
+        tokio::select! {
+            _ = ticker.tick() => {
+                sweep_rate_limiter_keys(rate_limit.as_deref(), metrics.as_ref());
+            }
+            _ = shutdown.changed() => {
+                tracing::info!("Rate limit sweeper stopped");
+                break;
+            }
+        }
+    }
 }
 
 /// 起動中に動作する自動確定ワーカー。停止シグナルで終了する。
@@ -4677,10 +5142,12 @@ pub async fn get_content(
 
     // 一覧と同じく Approve 済みのみ配信する。通報中（Reported）/却下（Rejected）は
     // CID を知っていても直接取得できないようにする（暫定非表示の実効化）。
-    // rows をこのスコープで閉じ、後続の IPFS I/O 中は共有 Connection を保持しない。
+    // 読取プール接続で読み、rows と checkout ガードをこのスコープで閉じて
+    // 後続の IPFS I/O 中は接続を保持しない（書き込み接続とも競合しない）。
     let (expected_checksum, content_kind): (String, String) = {
-        let mut rows = state
-            .db
+        let read_guard = state.read_db.acquire().await?;
+        let mut rows = read_guard
+            .connection()
             .query(
                 "SELECT checksum, type FROM contents WHERE cid = ? AND status = 'Approved'",
                 [cid.clone()],
@@ -4795,12 +5262,13 @@ pub async fn get_content(
             }
 
             // 取得開始時に Approved を読んだ後も、IPFS I/O の間に mod_report で
-            // Reported / Rejected へ更新される可能性がある。共有 Connection の
-            // 制約上 read tx は使わず、レスポンス組み立て直前に status を再 SELECT
-            // して最新状態を確認する。Approved でなければ古い判定で返さず 404。
+            // Reported / Rejected へ更新される可能性がある。レスポンス組み立て直前に
+            // 読取プールで status を再 SELECT して最新状態を確認する。
+            // Approved でなければ古い判定で返さず 404。
             let current_status: Option<String> = {
-                let mut status_rows = state
-                    .db
+                let read_guard = state.read_db.acquire().await?;
+                let mut status_rows = read_guard
+                    .connection()
                     .query("SELECT status FROM contents WHERE cid = ?", [cid.clone()])
                     .await?;
                 if let Some(row) = status_rows.next().await? {
@@ -6734,20 +7202,15 @@ pub async fn mod_stats(
     require_moderation_operator(&state, &claims.sub).await?;
 
     // 3 表の読み取りを単一の BEGIN DEFERRED スナップショットで包む
-    // （R5-04 / me_export と同じ形）。共有 Connection は同時に 1 つの BEGIN
-    // しか保持できないため write_lock 配下で開始し、ガードを tx より後に
-    // ドロップする（宣言順 (_write_guard, tx) を維持）。
-    let (_write_guard, tx) = begin_write_tx(&state.db).await?;
+    // （R5-04 / me_export と同じ形）。読取プール接続で開始するため
+    // 書き込みトランザクションの write_lock を占有しない。
+    let tx = begin_read_tx(&state).await?;
 
     let audits = load_mod_audit_counts(&tx).await?;
     let governance = load_mod_governance_counts(&tx).await?;
     let conclusions = load_mod_conclusion_counts(&tx).await?;
 
-    // 読み取りのみだが明示的にコミットしてトランザクションを終了する。
-    // 途中のクエリが `?` で早期 return した場合は Drop が ROLLBACK する。
-    tx.commit()
-        .await
-        .map_err(|e| AppError::Internal(format!("Transaction commit failed: {}", e)))?;
+    tx.commit().await?;
 
     Ok(Json(build_mod_stats(
         &chrono::Utc::now().to_rfc3339(),
@@ -6767,17 +7230,15 @@ pub async fn public_mod_stats(
 ) -> Result<Json<PublicModStatsResponse>, AppError> {
     // 認証（AuthClaims extractor）は BEGIN より前に解決済み。
     // 3 表の読み取りを単一の BEGIN DEFERRED スナップショットで包む
-    // （R5-04 / me_export と同じ形）。宣言順 (_write_guard, tx) を維持し、
-    // コミット後にガードをドロップして write_lock を解放する。
-    let (_write_guard, tx) = begin_write_tx(&state.db).await?;
+    // （R5-04 / me_export と同じ形）。読取プール接続で開始するため
+    // 書き込みトランザクションの write_lock を占有しない。
+    let tx = begin_read_tx(&state).await?;
 
     let audits = load_mod_audit_counts(&tx).await?;
     let governance = load_mod_governance_counts(&tx).await?;
     let conclusions = load_mod_conclusion_counts(&tx).await?;
 
-    tx.commit()
-        .await
-        .map_err(|e| AppError::Internal(format!("Transaction commit failed: {}", e)))?;
+    tx.commit().await?;
 
     Ok(Json(build_public_mod_stats(&build_mod_stats(
         &chrono::Utc::now().to_rfc3339(),
