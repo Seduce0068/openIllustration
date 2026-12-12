@@ -41,7 +41,30 @@ jobs:
       # Chrome 158 / Firefox / WebKit に必要な library を apt_packages で明示導入する。
       # 不足 .so は browserType.launch エラーから列挙し dpkg -S で包名を特定、
       # runner の apt リポジトリ（noble main/universe）で全名の実在を確認済み。
-      apt_packages: shellcheck shfmt gpg systemd libgtk-4-1 libgraphene-1.0-0 libevent-2.1-7t64 libopus0 libgstreamer-plugins-base1.0-0 libgstreamer-gl1.0-0 libgstreamer-plugins-bad1.0-0 libflite1 libavif16 libharfbuzz-icu0 libwayland-server0 libmanette-0.2-0 libhyphen0 libsecret-1-0 libwoff1 libgles2 libx264-164
+      # 共有ワークフローは apt_packages を行単位でしか分割しない（行内の空白は除去される）ため、
+      # 1 行 1 パッケージの改行区切りで渡す。空白区切りにすると全パッケージが 1 語に連結されて失敗する。
+      apt_packages: |
+        shellcheck
+        shfmt
+        gpg
+        systemd
+        libgtk-4-1
+        libgraphene-1.0-0
+        libevent-2.1-7t64
+        libopus0
+        libgstreamer-plugins-base1.0-0
+        libgstreamer-gl1.0-0
+        libgstreamer-plugins-bad1.0-0
+        libflite1
+        libavif16
+        libharfbuzz-icu0
+        libwayland-server0
+        libmanette-0.2-0
+        libhyphen0
+        libsecret-1-0
+        libwoff1
+        libgles2
+        libx264-164
       # Chrome 上限: ランナーの Chrome を自動更新した際は検証済み major へ追随させる。
       # 注意: env_vars は $GITHUB_ENV へそのまま書き出されるため KEY=VALUE 行のみ置く（コメント行は job 失敗）。
       env_vars: |
@@ -118,7 +141,18 @@ jobs:
         betterleaks --version
         case "${{ github.event_name }}" in
           pull_request)
-            scan_range="${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
+            # shallow checkout では base/head の SHA がローカルに無く、
+            # `fatal: Invalid revision range` で走査自体が失敗する（CI で実証）。
+            # push 側と同じく、解決できない場合は全履歴走査へフォールバックする。
+            pr_base="${{ github.event.pull_request.base.sha }}"
+            pr_head="${{ github.event.pull_request.head.sha }}"
+            if [[ -z "$pr_base" || "$pr_base" =~ ^0{40}$ ]] ||
+               ! git cat-file -e "${pr_base}^{commit}" 2>/dev/null ||
+               ! git cat-file -e "${pr_head}^{commit}" 2>/dev/null; then
+              scan_range=""
+            else
+              scan_range="${pr_base}..${pr_head}"
+            fi
             ;;
           push)
             # all-zero（新規ブランチ/force push）に加え、shallow checkout で before が
