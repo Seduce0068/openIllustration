@@ -831,7 +831,7 @@ stop→wrapper→start を併設してから有効化し、配置後に手動1�
 | `trusted_forwarded_header_with_invalid_entry_is_rejected`（network.rs） | 不正 IP・空エントリが1つでもあれば None（fail-closed） |
 | `ipv4_compatible_form_is_canonicalized_to_ipv4`（network.rs） | `::192.0.2.1` は `192.0.2.1` へ正規化。`::` / `::1` / `2001:db8::1` は IPv6 を維持 |
 | `evaluate_access_rejects_ipv4_compatible_form`（network.rs） | ピア・XFF・上書き型 XFF 末尾の compatible 形式を `Ipv4Forbidden` で拒否 |
-| `test_trusted_proxy_append_style_xff_uses_original_client`（tests.rs） | 追記型で IPv4 クライアントを採用し 403（末尾ピア採用の回帰を検出） |
+| `test_trusted_proxy_append_style_xff_uses_rightmost_untrusted_client`（tests.rs） | 追記型で先頭 IPv6 偽装を無視し最右端の非信頼 IPv4 クライアントを採用して 403（最左端採用の回帰を検出） |
 | `test_trusted_proxy_overwrite_style_xff_uses_last_entry`（tests.rs） | 上書き型は末尾の IPv6 を採用し 200 |
 | `test_untrusted_proxy_ignores_multi_value_xff`（tests.rs） | 信頼プロキシ外は複数値 XFF を無視しピアで 200 |
 | `test_ipv4_compatible_peer_is_rejected`（tests.rs） | `::192.0.2.1` ピアを 403 で拒否 |
