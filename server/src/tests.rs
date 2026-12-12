@@ -1132,12 +1132,11 @@ async fn test_rate_limit_ignores_preflight() {
         shutting_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         metrics: Arc::new(crate::Metrics::default()),
         expose_internal_errors: false,
-        rate_limit: Some(Arc::new(crate::RateLimitState {
-            limiter: governor::RateLimiter::keyed(governor::Quota::per_minute(
-                NonZeroU32::new(1).unwrap(),
-            )),
-            concurrency: Arc::new(tokio::sync::Semaphore::new(16)),
-        })),
+        rate_limit: Some(Arc::new(crate::RateLimitState::new(
+            governor::RateLimiter::keyed(governor::Quota::per_minute(NonZeroU32::new(1).unwrap())),
+            16,
+            16,
+        ))),
         pinata_jwt: None,
         allowed_origins: vec![],
     });
@@ -1200,12 +1199,11 @@ async fn test_rate_limit_rejects_excess_requests() {
         shutting_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         metrics: Arc::new(crate::Metrics::default()),
         expose_internal_errors: false,
-        rate_limit: Some(Arc::new(crate::RateLimitState {
-            limiter: governor::RateLimiter::keyed(governor::Quota::per_minute(
-                NonZeroU32::new(2).unwrap(),
-            )),
-            concurrency: Arc::new(tokio::sync::Semaphore::new(16)),
-        })),
+        rate_limit: Some(Arc::new(crate::RateLimitState::new(
+            governor::RateLimiter::keyed(governor::Quota::per_minute(NonZeroU32::new(2).unwrap())),
+            16,
+            16,
+        ))),
         pinata_jwt: None,
         allowed_origins: vec![],
     });
@@ -1251,7 +1249,8 @@ async fn test_rate_limit_rejects_excess_requests() {
 
 const RATE_LIMIT_PROXY: IpAddr = IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1));
 const RATE_LIMIT_CLIENT_A: IpAddr = IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0xa));
-const RATE_LIMIT_CLIENT_B: IpAddr = IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0xb));
+// B は A と異なる /64 に置く（同一 /64 では /64 マスクにより同一バケットになる）。
+const RATE_LIMIT_CLIENT_B: IpAddr = IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 1, 0, 0, 0, 0xb));
 const RATE_LIMIT_UNTRUSTED_PEER: IpAddr =
     IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 9));
 
@@ -1298,9 +1297,19 @@ async fn rate_limit_test_state(per_minute: u32) -> Arc<AppState> {
 }
 
 /// 同時実行上限を明示してレート制限テスト用の状態を作る。
+/// 従来ヘルパ互換として API / 外部取得の両プールを同値にする。
 async fn rate_limit_test_state_with_concurrency(
     per_minute: u32,
     concurrency: usize,
+) -> Arc<AppState> {
+    rate_limit_test_state_with_pools(per_minute, concurrency, concurrency).await
+}
+
+/// API 系と外部取得系の同時実行上限を別々に明示するテスト用状態。
+async fn rate_limit_test_state_with_pools(
+    per_minute: u32,
+    api_concurrency: usize,
+    external_concurrency: usize,
 ) -> Arc<AppState> {
     use std::num::NonZeroU32;
     let db = Arc::new(
@@ -1331,12 +1340,13 @@ async fn rate_limit_test_state_with_concurrency(
         shutting_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         metrics: Arc::new(crate::Metrics::default()),
         expose_internal_errors: false,
-        rate_limit: Some(Arc::new(crate::RateLimitState {
-            limiter: governor::RateLimiter::keyed(governor::Quota::per_minute(
+        rate_limit: Some(Arc::new(crate::RateLimitState::new(
+            governor::RateLimiter::keyed(governor::Quota::per_minute(
                 NonZeroU32::new(per_minute).unwrap(),
             )),
-            concurrency: Arc::new(tokio::sync::Semaphore::new(concurrency)),
-        })),
+            api_concurrency,
+            external_concurrency,
+        ))),
         pinata_jwt: None,
         allowed_origins: vec![],
     })
@@ -1356,12 +1366,94 @@ async fn rate_limit_request(app: Router, peer: IpAddr, forwarded: Option<IpAddr>
 /// レート制限キーは extensions の解決済み IP を優先し、無ければピアを使う。
 #[test]
 fn test_rate_limit_key_prefers_resolved_client_ip() {
-    let peer = test_ipv6_peer();
-    let resolved: IpAddr = "2001:db8::a".parse().unwrap();
+    // peer と解決済み IP は異なる /64 に置き、マスク後も区別できるようにする。
+    let peer: IpAddr = "2001:db8:1::9".parse().unwrap();
+    let resolved: IpAddr = "2001:db8:2::a".parse().unwrap();
     let mut req = Request::get("/no-such-path").body(Body::empty()).unwrap();
-    assert_eq!(crate::rate_limit_key(peer, &req), peer.to_string());
+    assert_eq!(crate::rate_limit_key(peer, &req), "2001:db8:1::");
     req.extensions_mut().insert(resolved);
-    assert_eq!(crate::rate_limit_key(peer, &req), resolved.to_string());
+    assert_eq!(crate::rate_limit_key(peer, &req), "2001:db8:2::");
+}
+
+/// IPv6 レート制限キーは /64 へマスクされ、同一 /64 内の末尾回転では
+/// 新しいバケットを得られない（SEC-01 / レート制限バイパス防止）。
+/// IPv4 は /32 のまま、mapped 形式は IPv4 として扱う。
+#[test]
+fn test_rate_limit_key_masks_ipv6_to_slash64() {
+    let a: IpAddr = "2001:db8:abcd:1234::1".parse().unwrap();
+    let b: IpAddr = "2001:db8:abcd:1234:ffff::dead".parse().unwrap();
+    let other_subnet: IpAddr = "2001:db8:abcd:1235::1".parse().unwrap();
+    assert_eq!(crate::rate_limit_key_for_ip(a), "2001:db8:abcd:1234::");
+    assert_eq!(
+        crate::rate_limit_key_for_ip(a),
+        crate::rate_limit_key_for_ip(b),
+        "same /64 must share one bucket regardless of interface identifier rotation"
+    );
+    assert_ne!(
+        crate::rate_limit_key_for_ip(a),
+        crate::rate_limit_key_for_ip(other_subnet),
+        "different /64 must not share a bucket"
+    );
+    assert_eq!(
+        crate::rate_limit_key_for_ip("203.0.113.9".parse().unwrap()),
+        "203.0.113.9"
+    );
+    assert_eq!(
+        crate::rate_limit_key_for_ip("::ffff:203.0.113.9".parse().unwrap()),
+        "203.0.113.9",
+        "IPv4-mapped IPv6 must canonicalize to the IPv4 key, not collapse into ::/64"
+    );
+}
+
+/// キー数が上限に達したら古いキーを掃除しても下回らなければ拒否する。
+#[test]
+fn test_rate_limit_key_cap_rejects_when_full() {
+    use std::num::NonZeroU32;
+    let mut limit = crate::RateLimitState::new(
+        governor::RateLimiter::keyed(governor::Quota::per_minute(NonZeroU32::new(60).unwrap())),
+        16,
+        16,
+    );
+    limit.max_keys = 2;
+    let metrics = crate::Metrics::default();
+    assert!(!crate::rate_limit_key_cap_exceeded(&limit, &metrics));
+    // 2 キー分を投入して上限へ達させる（check_key はキーを新規作成する）。
+    let _ = limit.limiter.check_key(&"2001:db8::".to_string());
+    let _ = limit.limiter.check_key(&"2001:db8:1::".to_string());
+    assert!(
+        crate::rate_limit_key_cap_exceeded(&limit, &metrics),
+        "at-cap limiter with only recent keys must report exceeded (fail-closed)"
+    );
+    assert_eq!(metrics.rate_limiter_sweeps.load(Ordering::Relaxed), 1);
+}
+
+/// 独立 sweeper が finalize 周期に依存せず回収回数を進めること。
+#[tokio::test]
+async fn test_rate_limit_sweeper_runs_independently_of_finalizer() {
+    use std::num::NonZeroU32;
+    let metrics = Arc::new(crate::Metrics::default());
+    let rate_limit = Arc::new(crate::RateLimitState::new(
+        governor::RateLimiter::keyed(governor::Quota::per_minute(NonZeroU32::new(60).unwrap())),
+        16,
+        16,
+    ));
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(());
+    let sweeper = tokio::spawn(crate::run_rate_limit_sweeper(
+        Some(rate_limit),
+        Arc::clone(&metrics),
+        shutdown_rx,
+        Duration::from_millis(20),
+    ));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while metrics.rate_limiter_sweeps.load(Ordering::Relaxed) == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("independent sweeper must tick without any finalizer");
+    shutdown_tx.send(()).expect("shutdown signal");
+    sweeper.await.expect("sweeper must stop cleanly");
+    assert_eq!(crate::RATE_LIMIT_SWEEP_INTERVAL, Duration::from_secs(60));
 }
 
 /// 信頼プロキシ配下では XFF 解決済みクライアント IP ごとに独立バケットを持つ。
@@ -1396,6 +1488,59 @@ async fn test_rate_limit_uses_resolved_client_ip_under_trusted_proxy() {
     assert_eq!(
         rate_limit_request(app, RATE_LIMIT_PROXY, Some(RATE_LIMIT_CLIENT_B)).await,
         StatusCode::NOT_FOUND
+    );
+}
+
+/// SEC-01 / レート制限バイパス: 同一 /64 内で末尾を回転させても
+/// バケットは共有され、先頭へ偽 IPv6 を差し込んでも実バケットから
+/// 逃げられない（追記型 XFF の先頭偽装は採用されない）。
+#[tokio::test]
+async fn test_rate_limit_same_slash64_and_spoofed_prefix_share_bucket() {
+    let state = rate_limit_test_state(2).await;
+    let app = Router::new()
+        .fallback(|| async { StatusCode::NOT_FOUND })
+        .layer(axum::middleware::from_fn_with_state(
+            state,
+            crate::rate_limit_middleware,
+        ))
+        .layer(axum::middleware::from_fn(trusted_network_middleware));
+
+    // 実クライアント A（2001:db8::a）のバケットを 2 回で使い切る。
+    assert_eq!(
+        rate_limit_request(app.clone(), RATE_LIMIT_PROXY, Some(RATE_LIMIT_CLIENT_A)).await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        rate_limit_request(app.clone(), RATE_LIMIT_PROXY, Some(RATE_LIMIT_CLIENT_A)).await,
+        StatusCode::NOT_FOUND
+    );
+    // 同一 /64 の別末尾アドレス B'（2001:db8::b = CLIENT_B とは別 /64 の旧値）は
+    // 同じ /64 マスクキーのため 429 になる（末尾回転で逃げられない）。
+    let rotated: IpAddr = "2001:db8::b".parse().unwrap();
+    assert_eq!(
+        rate_limit_request(app.clone(), RATE_LIMIT_PROXY, Some(rotated)).await,
+        StatusCode::TOO_MANY_REQUESTS,
+        "rotating the interface identifier within one /64 must not bypass the limit"
+    );
+
+    // 追記型 XFF の先頭へ偽 IPv6（2001:db8::dead）を差し込んでも、
+    // 解決されるのは最右端の非信頼 IP（実クライアント A）のため 429 のまま。
+    let mut req = Request::get("/no-such-path").body(Body::empty()).unwrap();
+    req.headers_mut().insert(
+        "x-forwarded-for",
+        format!("2001:db8::dead, {RATE_LIMIT_CLIENT_A}, {RATE_LIMIT_PROXY}")
+            .parse::<HeaderValue>()
+            .unwrap(),
+    );
+    let status = app
+        .oneshot(with_peer(req, RATE_LIMIT_PROXY))
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(
+        status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "spoofed leftmost IPv6 must not move the request into a fresh bucket"
     );
 }
 
@@ -1459,7 +1604,7 @@ async fn test_concurrent_request_limit_rejects_second_and_releases_permit() {
 
     let state = rate_limit_test_state_with_concurrency(100, 1).await;
     // permit の取得／返却を直接観測するためのハンドル（layer に渡す前に複製）。
-    let concurrency = Arc::clone(&state.rate_limit.as_ref().unwrap().concurrency);
+    let concurrency = Arc::clone(&state.rate_limit.as_ref().unwrap().api_concurrency);
     let app = Router::new()
         .route(
             "/hold",
@@ -1536,6 +1681,130 @@ async fn test_concurrent_request_limit_rejects_second_and_releases_permit() {
         StatusCode::OK,
         "permit 解放後は再リクエストが通ること"
     );
+}
+
+/// 外部取得系と一般 API の分類: IPFS 取得とピン留めだけが外部プールへ行く。
+#[test]
+fn test_external_fetch_request_classification() {
+    use axum::http::Method;
+    let cid = "bafkreitestcid";
+    assert!(crate::is_external_fetch_request(
+        &Method::GET,
+        &format!("/content/{cid}")
+    ));
+    assert!(crate::is_external_fetch_request(
+        &Method::HEAD,
+        &format!("/content/{cid}")
+    ));
+    assert!(crate::is_external_fetch_request(
+        &Method::POST,
+        "/content/upload"
+    ));
+    // 一般 API 系は外部プールへ行かない。
+    assert!(!crate::is_external_fetch_request(&Method::GET, "/content"));
+    assert!(!crate::is_external_fetch_request(
+        &Method::GET,
+        &format!("/content/{cid}/audit")
+    ));
+    assert!(!crate::is_external_fetch_request(
+        &Method::POST,
+        &format!("/content/{cid}/favorite")
+    ));
+    assert!(!crate::is_external_fetch_request(
+        &Method::POST,
+        &format!("/content/{cid}/support")
+    ));
+    assert!(!crate::is_external_fetch_request(
+        &Method::GET,
+        "/content/upload"
+    ));
+    assert!(!crate::is_external_fetch_request(
+        &Method::GET,
+        "/auth/login"
+    ));
+}
+
+/// セマフォ分離: 外部取得リクエストが permit を保持していても
+/// 一般 API は 429 にならず、外部取得の 2 個目だけが 429 になる。
+#[tokio::test]
+async fn test_external_fetch_permit_does_not_block_api_requests() {
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let handler_entered = Arc::clone(&entered);
+    let handler_release = Arc::clone(&release);
+
+    // API / 外部とも上限 1。レート制限クォータは十分大きく隔離する。
+    let state = rate_limit_test_state_with_pools(100, 1, 1).await;
+    let app = Router::new()
+        .route(
+            "/content/heldcid",
+            axum::routing::get(move || {
+                let entered = Arc::clone(&handler_entered);
+                let release = Arc::clone(&handler_release);
+                async move {
+                    entered.notify_one();
+                    release.notified().await;
+                    StatusCode::OK
+                }
+            }),
+        )
+        .route("/fast", axum::routing::get(|| async { StatusCode::OK }))
+        .layer(axum::middleware::from_fn_with_state(
+            state,
+            crate::rate_limit_middleware,
+        ));
+
+    let peer = test_ipv6_peer();
+    let first = tokio::spawn({
+        let app = app.clone();
+        async move {
+            app.oneshot(with_peer(
+                Request::get("/content/heldcid")
+                    .body(Body::empty())
+                    .unwrap(),
+                peer,
+            ))
+            .await
+            .unwrap()
+            .status()
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(5), entered.notified())
+        .await
+        .expect("外部取得リクエストがハンドラに到達しなかった");
+
+    // 外部プールを占有中でも一般 API は通る（分離の核心）。
+    let api_status = app
+        .clone()
+        .oneshot(with_peer(
+            Request::get("/fast").body(Body::empty()).unwrap(),
+            peer,
+        ))
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(
+        api_status,
+        StatusCode::OK,
+        "held external fetch must not starve the API semaphore pool"
+    );
+
+    // 外部取得の 2 個目は外部プール上限で 429。
+    let second_external = app
+        .clone()
+        .oneshot(with_peer(
+            Request::get("/content/heldcid")
+                .body(Body::empty())
+                .unwrap(),
+            peer,
+        ))
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(second_external, StatusCode::TOO_MANY_REQUESTS);
+
+    release.notify_one();
+    assert_eq!(first.await.unwrap(), StatusCode::OK);
 }
 
 /// R1-17: 信頼属性必須モードでは OIDC callback / refresh を年齢ゲートで拒否する。
@@ -2354,15 +2623,17 @@ async fn test_ipv4_mapped_peer_is_rejected() {
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
 }
 
-/// NET-02: 追記型 XFF（末尾が信頼プロキシ自身）では元のクライアントを採用する。
-/// 末尾のピアを採用する回帰では IPv6 ピアとして許可されてしまうため 403 で検証する。
+/// NET-02: 追記型 XFF では最左端ではなく最右端の非信頼 IP を採用する。
+/// 先頭の IPv6（クライアント偽装可能）を採用する回帰では IPv4 クライアントが
+/// 許可されてしまうため、先頭 IPv6・実クライアント IPv4・末尾ピアの順で
+/// 403 を検証する。
 #[tokio::test]
-async fn test_trusted_proxy_append_style_xff_uses_original_client() {
+async fn test_trusted_proxy_append_style_xff_uses_rightmost_untrusted_client() {
     let app = trusted_network_app();
     let mut req = Request::get("/no-such-path").body(Body::empty()).unwrap();
     req.headers_mut().insert(
         "x-forwarded-for",
-        format!("203.0.113.5, 2001:db8::1234, {RATE_LIMIT_PROXY}")
+        format!("2001:db8::1234, 203.0.113.5, {RATE_LIMIT_PROXY}")
             .parse::<HeaderValue>()
             .unwrap(),
     );
@@ -9575,12 +9846,13 @@ async fn test_finalizer_metrics_increment() {
     let metrics = Arc::new(crate::Metrics::default());
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(());
     // R2-SERVER: 周期 tick のレート制限キー回収をこのテストで固定する。
-    let rate_limit = Arc::new(crate::RateLimitState {
-        limiter: governor::RateLimiter::keyed(governor::Quota::per_minute(
+    let rate_limit = Arc::new(crate::RateLimitState::new(
+        governor::RateLimiter::keyed(governor::Quota::per_minute(
             std::num::NonZeroU32::new(60).unwrap(),
         )),
-        concurrency: Arc::new(tokio::sync::Semaphore::new(1)),
-    });
+        1,
+        1,
+    ));
     let finalizer = tokio::spawn(crate::run_moderation_finalizer(
         db,
         None,
