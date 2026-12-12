@@ -542,9 +542,13 @@ SQLite の型 affinity に過ぎず、実際の格納値は RFC3339 文字列だ
 
 目標方式は [ADR-0003](adr/ADR-0003-jpyc-settlement.md) を参照。
 
-`PAYMENT_RECEIVING_XPRV` が設定されている場合、注文ごとに BIP44
-（`m/44'/60'/0'/0/{index}`）で受取アドレスを派生し、`derivation_index` を
-一意に記録する。未設定時は `PAYMENT_RECEIVING_ADDRESS` の単一アドレスを使う。
+`PAYMENT_RECEIVING_XPUB`（アカウント階層 `m/44'/60'/0'` または
+`m/44'/60'/0'/0` の xpub）が設定されている場合、注文ごとに BIP44
+（最終形 `m/44'/60'/0'/0/{index}`。xpub からは非 hardened の残りパスを派生する）で
+受取アドレスを派生し、`derivation_index` を一意に記録する。
+未設定時は `PAYMENT_RECEIVING_ADDRESS` の単一アドレスを使う。
+秘密拡張鍵は受け付けず、旧変数 `PAYMENT_RECEIVING_XPRV` の設定や xprv 値は
+起動時に fail-closed で拒否する。
 
 `derivation_index` の採番は `create_order` の書き込みロック＋書き込みトランザクション内で
 行う。ロック取得後に `MAX(derivation_index) + 1` を読み、受取アドレスの派生と注文の

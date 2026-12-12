@@ -267,7 +267,7 @@ status: current
   [REVIEW_REPORT.md](REVIEW_REPORT.md)）。
 - [高] **支援APIの置き換え**: `POST /support/*` は 501 無効化中。JPYC送金検証の実装まで支援・有償サービスを提供しない（`server/src/lib.rs`,
   [OPERATIONAL_POLICY.md](OPERATIONAL_POLICY.md)）。
-- [中] 受取アドレス未設定時の注文作成 501 の運用設計（`PAYMENT_RECEIVING_ADDRESS` / `PAYMENT_RECEIVING_XPRV`）、鍵の秘密管理。
+- [中] 受取アドレス未設定時の注文作成 501 の運用設計（`PAYMENT_RECEIVING_ADDRESS` / `PAYMENT_RECEIVING_XPUB`）、受取鍵の管理（秘密拡張鍵は渡さずアカウント xpub のみ）。
 - [対応済み] 価格上限の整合: アップロード `price` を注文と同じ `MAX_ORDER_JPY`（1,000,000）以下に制限し、境界・上限超過を API 回帰テストで確認（
   [DETAILED_DESIGN.md](DETAILED_DESIGN.md)）。
 - [対応済み] 注文と価格の照合: `CreateOrderRequest` に `cid` を追加し、マイグレーション 007 で注文へ CID を記録。存在しない・レビュー中・価格不一致・不正 CID の注文を拒否（回帰テスト4件）。
@@ -693,7 +693,7 @@ status: current
 ## 7. 実施の原則（安全第一）
 
 - 外部事実（JPYCコントラクト/チェーン/確認数、法令、事業者仕様）は一次ソースで再確認し、出典不明のまま断定しない。
-- 秘密情報（`JWT_SECRET`, `JWT_RSA_PRIVATE_KEY_PEM`, `OIDC_CLIENT_SECRET`, `PAYMENT_RECEIVING_XPRV`, `PINATA_JWT` 等）を
+- 秘密情報（`JWT_SECRET`, `JWT_RSA_PRIVATE_KEY_PEM`, `OIDC_CLIENT_SECRET`, `PAYMENT_RECEIVING_XPUB`, `PINATA_JWT` 等）を
   commit・ログ・応答・配布物に含めない。
 - 本番設定で `ALLOW_MOCK_AUTH` / `EXPOSE_INTERNAL_ERRORS` / `ALLOW_IPV4_LOCALHOST` を有効化しない。
   `ALLOW_IPV4_LOCALHOST` / `TRUSTED_PROXY_CIDRS` は `doctor --strict` の警告対象でもある。

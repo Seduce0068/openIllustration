@@ -37,7 +37,7 @@ generated:
 - 本番起動時に必須設定の存在・形式・相互整合性を検査し、不正・不足設定ではfail closedで起動を拒否する。現行の設定確認だけでは本番要件を満たさない。
 - JWT署名鍵、JPKI信頼情報、JPYC運用鍵等の保管者、最小権限、ローテーション、漏えい時失効・再発行手順を定める。秘密をログや監査公開データへ出さない。
 - 年齢/地域ポリシーの有効設定値（`AGE_*`）は非秘密情報として `GET /policy/age` で常時公開する。公開対象に秘密情報（`JWT_SECRET`, `JWT_RSA_PRIVATE_KEY_PEM`,
-  `OIDC_CLIENT_SECRET`, `PAYMENT_RECEIVING_XPRV`, `PINATA_JWT`, DBトークン等）を含めない。ポリシー設定変更は運用者の責任で管理し、適用法令・専門家レビューの根拠を記録する。
+  `OIDC_CLIENT_SECRET`, `PAYMENT_RECEIVING_XPUB`, `PINATA_JWT`, DBトークン等）を含めない。ポリシー設定変更は運用者の責任で管理し、適用法令・専門家レビューの根拠を記録する。
 - `AGE_REQUIRE_EXPLICIT_CONFIGURATION=1` で必須設定値が未充足（`AGE_DEFAULT_MINIMUM=21` かつ
   `AGE_COUNTRY_OVERRIDES` / `AGE_TARGET_REGIONS` が空）のときは、
   `/auth/verify` だけでなく `/auth/oidc/callback` と `/auth/refresh` も共通ゲート
@@ -410,7 +410,7 @@ generated:
   systemd を選ぶ場合は cron ジョブを配置しない。
 - `payment_orders.derivation_index` には migration 003 の部分 UNIQUE インデックス
   （`WHERE derivation_index IS NOT NULL`）が適用済みである。固定受取アドレスの注文
-  （`derivation_index IS NULL`）は制約対象外とし、xprv 設定時は注文ごとの受取先
+  （`derivation_index IS NULL`）は制約対象外とし、xpub 設定時は注文ごとの受取先
   再利用を DB 制約でも拒否する。既存 DB に重複した `derivation_index` がある場合は
   インデックス作成時にマイグレーションが失敗して起動を中止する（fail-closed）。
   黙ってデータを修正せず、運用側の確認を強制するための動作である。
@@ -617,7 +617,7 @@ generated:
 | `AGE_POLICY_CONFIGURED`（廃止） | — | — | 旧手動フラグ。読取を廃止し設定されても無視される。充足判定は `AGE_DEFAULT_MINIMUM` / `AGE_COUNTRY_OVERRIDES` / `AGE_TARGET_REGIONS` の実効値から導出（`AgePolicy::configuration_satisfied()`）。 |
 | `TZ` | 任意 | 未設定（UTC として扱う） | 年齢判定の基準日（ローカルの「今日」）を決める。`Asia/Tokyo` は日本の固定オフセット UTC+9、`Etc/GMT±N` は POSIX 規約に従い符号反転（例: `Etc/GMT-9` = UTC+9）。未設定・未対応名は UTC の日付へフォールバック。JST 深夜では UTC 日付と境界が 1 日ずれ得るため、対象地域に合わせて明示設定する（[AGE_VALIDATION_POLICY.md](AGE_VALIDATION_POLICY.md) 参照）。読取は `configured_tz()`（`common::env::read_env` ベース）に一本化し、非 UTF-8 は `None`（UTC フォールバック）として doctor の固定文言警告対象にする。生バイトは保持・エコーしない。 |
 | `PAYMENT_RECEIVING_ADDRESS` | 任意 | 未設定 | JPYC注文の受取アドレス（`0x` + 40 hex）。未設定・不正時は注文作成を501で拒否する。 |
-| `PAYMENT_RECEIVING_XPRV` | 任意 | 未設定 | BIP44派生用のxprv。設定時は注文ごとの受取アドレスを派生し、`PAYMENT_RECEIVING_ADDRESS` より優先する。秘密管理基盤から注入し、ログへ出さない。 |
+| `PAYMENT_RECEIVING_XPUB` | 任意 | 未設定 | BIP44派生用のアカウント階層 xpub（`m/44'/60'/0'` または `m/44'/60'/0'/0`）。設定時は注文ごとの受取アドレスを派生し、`PAYMENT_RECEIVING_ADDRESS` より優先する。xpub 自体は秘密ではないが受取アドレス群と連携するため設定値として扱い、ログへ出さず値もエコーしない。旧 `PAYMENT_RECEIVING_XPRV` が設定されている場合や、値が xprv・不正な xpub の場合は起動時に fail-closed で拒否する（移行時は旧変数を削除し、秘密鍵を共有する側でアカウント xpub を発行してこの変数へ置き換える）。 |
 | `OIDC_ISSUER` | 任意 | 未設定 | デジタル認証サービスの issuer。OIDC を有効化する場合は必須。URL は https が必須（下記 OIDC URL の規約を参照）。 |
 | `OIDC_CLIENT_ID` | 任意 | 未設定 | RP のクライアントID。 |
 | `OIDC_CLIENT_SECRET` | 任意 | 未設定 | RP のクライアントシークレット。秘密管理基盤から注入する。 |
@@ -726,11 +726,12 @@ generated:
    いずれも値・生バイトはエコーしない。
 - `JWT_RSA_PRIVATE_KEY_PEM` / `JWT_SECRET` / `JWT_RSA_VERIFICATION_KEYS` と
    `IPFS_GATEWAYS` / `IPFS_TIMEOUT_SECS` / `IPFS_MAX_ATTEMPTS` /
-   `PAYMENT_RECEIVING_ADDRESS` / `PAYMENT_RECEIVING_XPRV` も
+   `PAYMENT_RECEIVING_ADDRESS` / `PAYMENT_RECEIVING_XPUB` も
    `common::env::read_env` で一度だけ読み、未設定 / 非 UTF-8 / 有効値を区別する。
    JWT の非 UTF-8 は「未設定」と混同すると署名アルゴリズムが黙って切り替わるため
-   固定文言で起動拒否とし、IPFS / 決済の非 UTF-8 は固定文言の警告のうえ未設定と同じく
-   機能を無効化する（fail-closed）。`doctor` は
+   固定文言で起動拒否とし、IPFS の非 UTF-8 は固定文言の警告のうえ未設定と同じく
+   機能を無効化する（fail-closed）。決済の `PAYMENT_RECEIVING_XPUB` は非 UTF-8・不正値・
+   xprv を設定フェーズで起動拒否し、旧 `PAYMENT_RECEIVING_XPRV` の設定も拒否する。`doctor` は
    `common::env::classify(lookup(..))` と共有分類関数 `env_value_for_use` で同じ区別を行い、
    `production` カテゴリ内へ固定文言の警告をマージする（check23 は不変）。
    いずれも設定値・生バイトをエコーしない。

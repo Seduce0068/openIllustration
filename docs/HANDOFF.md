@@ -76,7 +76,7 @@ cargo test --workspace
 - `server/src/payments.rs` に注文作成、EIP-191 ウォレット所有証明、
   `PaymentVerifier` 境界、状態機械を実装。
 - `(chain_id, tx_hash, log_index)` の一意制約で二重使用を拒否。
-- `PAYMENT_RECEIVING_XPRV` による BIP44 受取アドレス派生
+- `PAYMENT_RECEIVING_XPUB` による BIP44 受取アドレス派生
   （`m/44'/60'/0'/0/{index}`）と `derivation_index` の一意制約。
 - モック verifier で注文ライフサイクル、未対応チェーン、
   誤ウォレット署名、アドレス派生を検証。
@@ -268,8 +268,9 @@ OIDC の必須項目が揃わない場合、OIDC エンドポイントは 501 �
 ### 決済
 
 - `PAYMENT_RECEIVING_ADDRESS`: `0x` + 40 hex。
-- `PAYMENT_RECEIVING_XPRV`: BIP44 派生用。設定時はアドレスより優先。
-  秘密管理基盤から注入し、ログへ出さない。
+- `PAYMENT_RECEIVING_XPUB`: BIP44 派生用のアカウント階層 xpub
+  （`m/44'/60'/0'` または `m/44'/60'/0'/0`）。設定時はアドレスより優先。
+  旧 `PAYMENT_RECEIVING_XPRV`（xprv）は起動時に拒否される。
 
 ### モデレーション運用者（ADR-0004）
 
@@ -409,9 +410,9 @@ OIDC の必須項目が揃わない場合、OIDC エンドポイントは 501 �
 ## 8. 注意事項
 
 - `ALLOW_MOCK_AUTH=1` は開発専用。本番では有効化しない。
-- `PAYMENT_RECEIVING_XPRV`、`OIDC_CLIENT_SECRET`、`JWT_SECRET`、
+- `OIDC_CLIENT_SECRET`、`JWT_SECRET`、
   `JWT_RSA_PRIVATE_KEY_PEM`、`PINATA_JWT`、DBトークン等は
-  秘密情報。commit・ログ・公開応答に含めない。年齢/地域ポリシーの有効設定値（`GET /policy/age`）は常時公開の非秘密情報として扱う。
+  秘密情報。決済設定値 `PAYMENT_RECEIVING_XPUB` も含め、commit・ログ・公開応答に含めない。年齢/地域ポリシーの有効設定値（`GET /policy/age`）は常時公開の非秘密情報として扱う。
 - DEC-02の既定値 `21` は保守的安全余裕ベースラインであり、法的事実/適合の確定主張ではない。`trusted_attribute_required` は検証済み属性入力が未実装のため現時点でフェイルクローズ。
 - JPYC のコントラクトアドレスと確認数は、実装前に JPYC の一次ソース
   （公式リポジトリ、公式サイト、Explorer）で再確認する。

@@ -198,7 +198,7 @@ async fn setup_app_with_options(
         ipfs_timeout,
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -250,7 +250,7 @@ async fn setup_app_with_jwt_keys(
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -394,7 +394,7 @@ async fn setup_app_with_payments(
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: Some(receiving_address.to_string()),
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: Some(verifier),
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -413,7 +413,22 @@ async fn setup_app_with_payments(
     (router, db)
 }
 
-async fn setup_app_with_hd_payments(xprv: &str) -> (Router, Arc<libsql::Connection>) {
+/// テスト専用: BIP32 公式テストベクタ 1（シード 000102…0f）のマスター鍵から
+/// `m/44'/60'/0'/0` のアカウント xpub を導く。
+/// これは公開テストベクタであり実在の秘密鍵ではない（テストに実鍵を持ち込まない）。
+fn test_hd_account_xpub() -> String {
+    use coins_bip32::xkeys::XPriv;
+
+    let root: XPriv = "xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi"
+        .parse()
+        .expect("public BIP32 test vector master key parses");
+    root.derive_path("m/44'/60'/0'/0")
+        .expect("public test vector account derivation succeeds")
+        .verify_key()
+        .to_base58()
+}
+
+async fn setup_app_with_hd_payments(xpub: &str) -> (Router, Arc<libsql::Connection>) {
     let db = Arc::new(
         Builder::new_local(":memory:")
             .build()
@@ -443,7 +458,7 @@ async fn setup_app_with_hd_payments(xprv: &str) -> (Router, Arc<libsql::Connecti
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: Some(xprv.to_string()),
+        payment_receiving_xpub: Some(xpub.to_string()),
         payment_verifier: None,
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -796,7 +811,7 @@ async fn setup_app_with_oidc_age_policy_and_cookie_secure(
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: Some(oidc.clone()),
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -1122,7 +1137,7 @@ async fn test_rate_limit_ignores_preflight() {
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -1189,7 +1204,7 @@ async fn test_rate_limit_rejects_excess_requests() {
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -1330,7 +1345,7 @@ async fn rate_limit_test_state_with_pools(
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -5218,7 +5233,7 @@ async fn test_vote_consensus_rejects_content() {
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -5403,7 +5418,7 @@ async fn test_duplicate_vote_rejected() {
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -5622,7 +5637,7 @@ async fn test_vote_after_conclusion_rejected() {
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -5707,7 +5722,7 @@ async fn test_vote_for_missing_report_returns_404() {
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -5798,7 +5813,7 @@ async fn setup_vote_signature_test() -> (Router, libsql::Connection) {
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -5920,7 +5935,7 @@ async fn test_vote_with_invalid_signature_rejected() {
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -6102,7 +6117,7 @@ async fn test_vote_with_invalid_payload_rejected() {
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -6173,7 +6188,7 @@ async fn test_vote_with_sub_mismatch_rejected() {
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -7576,7 +7591,7 @@ async fn test_payment_verify_cas_rejects_stale_status() {
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: Some(receiving.to_string()),
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: Some(verifier),
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -7663,7 +7678,7 @@ async fn test_payment_verify_stage2_cas_rejects_race_after_detected() {
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: Some(receiving.to_string()),
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: Some(verifier),
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -7774,7 +7789,7 @@ async fn test_payment_verify_mismatch_is_terminal() {
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: Some(receiving.to_string()),
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: Some(verifier),
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -8012,7 +8027,7 @@ async fn test_payment_verify_mismatch_cas_conflict() {
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: Some(receiving.to_string()),
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: Some(verifier),
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -10265,7 +10280,7 @@ async fn test_logout_revokes_session() {
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: None,
         // メモリは意図的に空。DB の revoked_sessions だけに失効が残っている。
@@ -11450,10 +11465,10 @@ fn test_derivation_index_bounds() {
 /// JPYC: BIP44派生が決定的で、indexごとに異なるアドレスを返す。
 #[test]
 fn test_derive_receiving_address() {
-    let xprv = "xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi";
-    let first = crate::payments::derive_receiving_address(xprv, 0).unwrap();
-    let again = crate::payments::derive_receiving_address(xprv, 0).unwrap();
-    let second = crate::payments::derive_receiving_address(xprv, 1).unwrap();
+    let xpub = test_hd_account_xpub();
+    let first = crate::payments::derive_receiving_address(&xpub, 0).unwrap();
+    let again = crate::payments::derive_receiving_address(&xpub, 0).unwrap();
+    let second = crate::payments::derive_receiving_address(&xpub, 1).unwrap();
     assert_eq!(first, again);
     assert_ne!(first, second);
     assert!(crate::payments::is_valid_eth_address(&first));
@@ -11463,8 +11478,8 @@ fn test_derive_receiving_address() {
 /// JPYC: 注文ごとに異なる受取アドレスを派生する。
 #[tokio::test]
 async fn test_payment_orders_derive_unique_addresses() {
-    let xprv = "xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi";
-    let (app, _db) = setup_app_with_hd_payments(xprv).await;
+    let xpub = test_hd_account_xpub();
+    let (app, _db) = setup_app_with_hd_payments(&xpub).await;
     let token = generate_token(TEST_JWT_SECRET, "test_user").await;
     let mut addresses = Vec::new();
 
@@ -11554,12 +11569,12 @@ async fn stored_order_derivations(db: &libsql::Connection) -> Vec<(Option<i64>, 
     out
 }
 
-/// R1-26: 同一 xprv・同一 DB への並行注文は連番の derivation_index と、
+/// R1-26: 同一 xpub・同一 DB への並行注文は連番の derivation_index と、
 /// 異なる受取先アドレスを得る（書き込みトランザクション内の原子的予約）。
 #[tokio::test]
 async fn test_parallel_orders_derive_sequential_indices_and_unique_addresses() {
-    let xprv = "xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi";
-    let (app, db) = setup_app_with_hd_payments(xprv).await;
+    let xpub = test_hd_account_xpub();
+    let (app, db) = setup_app_with_hd_payments(&xpub).await;
     let token = generate_token(TEST_JWT_SECRET, "test_user").await;
     let barrier = Arc::new(tokio::sync::Barrier::new(2));
     let tasks: Vec<_> = (0..2)
@@ -11611,8 +11626,8 @@ async fn test_parallel_orders_derive_sequential_indices_and_unique_addresses() {
 #[tokio::test]
 async fn test_identical_parallel_orders_all_succeed() {
     const CONCURRENCY: usize = 5;
-    let xprv = "xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi";
-    let (app, db) = setup_app_with_hd_payments(xprv).await;
+    let xpub = test_hd_account_xpub();
+    let (app, db) = setup_app_with_hd_payments(&xpub).await;
     let token = generate_token(TEST_JWT_SECRET, "test_user").await;
     let barrier = Arc::new(tokio::sync::Barrier::new(CONCURRENCY));
     let tasks: Vec<_> = (0..CONCURRENCY)
@@ -11771,8 +11786,8 @@ async fn test_fixed_address_order_waits_for_write_transaction() {
 /// R1-26: 不正 chain_id / wallet_address で拒否した注文は derivation_index を消費しない。
 #[tokio::test]
 async fn test_rejected_orders_do_not_consume_derivation_index() {
-    let xprv = "xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi";
-    let (app, db) = setup_app_with_hd_payments(xprv).await;
+    let xpub = test_hd_account_xpub();
+    let (app, db) = setup_app_with_hd_payments(&xpub).await;
     let token = generate_token(TEST_JWT_SECRET, "test_user").await;
     let wallet = "0x1111111111111111111111111111111111111111";
 
@@ -12457,7 +12472,7 @@ async fn test_age_policy_endpoint_exposes_only_non_secret_public_settings() {
         "jwt_secret",
         "jwt_rsa_private_key_pem",
         "oidc_client_secret",
-        "payment_receiving_xprv",
+        "payment_receiving_xpub",
         "pinata_jwt",
         "database_url",
         "db_token",
@@ -12533,7 +12548,7 @@ async fn setup_verified_age_app(
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         // OIDC 未設定のため audience のフォールバックは空文字列。
         oidc: None,
@@ -12740,7 +12755,7 @@ async fn test_verified_age_claims_rejected_when_mock_auth_disabled() {
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -13047,7 +13062,7 @@ async fn setup_mod_app_with_operators(operators: &[&str]) -> (Router, libsql::Co
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -13749,7 +13764,7 @@ async fn test_ban_commits_db_threshold_before_memory_update() {
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -13826,7 +13841,7 @@ async fn test_ban_memory_threshold_is_monotonic() {
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -15342,7 +15357,7 @@ async fn test_readiness_returns_503_while_shutting_down() {
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -15996,7 +16011,7 @@ async fn test_refresh_rejects_revoked_sub_with_empty_in_memory_state() {
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: Some(oidc.clone()),
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -19221,7 +19236,7 @@ async fn setup_me_export_app() -> Router {
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -19691,7 +19706,7 @@ async fn me_export_snapshot_consistent_under_concurrent_ban_write() {
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -19774,7 +19789,7 @@ async fn me_export_waits_for_concurrent_write_transaction() {
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -21657,7 +21672,7 @@ async fn test_auth_verify_clears_db_revocation_before_restart() {
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
         payment_receiving_address: None,
-        payment_receiving_xprv: None,
+        payment_receiving_xpub: None,
         payment_verifier: None,
         oidc: None,
         revoked_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
