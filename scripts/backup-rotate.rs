@@ -84,7 +84,7 @@ fn mktemp_file(template: &str) -> Result<PathBuf, i32> {
 }
 
 fn stat_mode(path: &Path) -> Result<String, i32> {
-    let (code, out) = run_cmd_output("stat", &["-c", "%a", path.to_str().unwrap_or("")])?;
+    let (code, out) = run_cmd_output("stat", &["-c", "%a", "--", path.to_str().unwrap_or("")])?;
     if code != 0 {
         return Err(code);
     }
@@ -92,7 +92,7 @@ fn stat_mode(path: &Path) -> Result<String, i32> {
 }
 
 fn stat_mtime(path: &Path) -> Result<i64, i32> {
-    let (code, out) = run_cmd_output("stat", &["-c", "%Y", path.to_str().unwrap_or("")])?;
+    let (code, out) = run_cmd_output("stat", &["-c", "%Y", "--", path.to_str().unwrap_or("")])?;
     if code != 0 {
         return Err(code);
     }
@@ -296,7 +296,6 @@ fn run() -> Result<(), i32> {
     let offsitecopy = env::var("OFFSITE_COPY_CMD").unwrap_or_default();
     let offsitedest = env::var("OFFSITE_DEST").unwrap_or_default();
     let alert_cmd = env::var("ALERT_CMD").unwrap_or_default();
-    *ALERT_CMD.lock().unwrap() = if alert_cmd.is_empty() { None } else { Some(alert_cmd.clone()) };
 
     let audit_expect_root = env::var("AUDIT_EXPECT_ROOT").unwrap_or_default();
 
@@ -365,9 +364,12 @@ fn run() -> Result<(), i32> {
         eprintln!("OFFSITE_COPY_CMD is not executable: {}", offsitecopy);
         return Err(1);
     }
-    if !alert_cmd.is_empty() && !is_executable(Path::new(&alert_cmd)) {
-        eprintln!("ALERT_CMD is not executable: {}", alert_cmd);
-        return Err(1);
+    if !alert_cmd.is_empty() {
+        if !is_executable(Path::new(&alert_cmd)) {
+            eprintln!("ALERT_CMD is not executable: {}", alert_cmd);
+            return Err(1);
+        }
+        *ALERT_CMD.lock().unwrap() = Some(alert_cmd.clone());
     }
 
     // backup_dir checks
@@ -390,7 +392,7 @@ fn run() -> Result<(), i32> {
         }
     }
     fs::create_dir_all(&backup_dir).map_err(|_| 1)?;
-    if run_cmd_status("chmod", &["700", backup_dir.to_str().unwrap_or("")]) != 0 {
+    if run_cmd_status("chmod", &["700", "--", backup_dir.to_str().unwrap_or("")]) != 0 {
         eprintln!("error: failed to restrict permissions on {}", backup_dir.display());
         return Err(1);
     }
@@ -412,7 +414,7 @@ fn run() -> Result<(), i32> {
     let heartbeat_file = backup_dir.join(".last-success");
 
     let tmp_dir = mktemp_dir(&format!("{}/.{}-{}.XXXXXX", backup_dir.display(), prefix, stamp))?;
-    let _ = run_cmd_status("chmod", &["700", tmp_dir.to_str().unwrap_or("")]);
+    let _ = run_cmd_status("chmod", &["700", "--", tmp_dir.to_str().unwrap_or("")]);
     *TMP_DIR.lock().unwrap() = Some(tmp_dir.clone());
     let tmp_db = tmp_dir.join(format!("{}.db", prefix));
     let tmp_encrypted = tmp_dir.join(format!("{}.db.gpg", prefix));
@@ -426,7 +428,7 @@ fn run() -> Result<(), i32> {
     if rc != 0 {
         return Err(rc);
     }
-    let _ = run_cmd_status("chmod", &["600", tmp_db.to_str().unwrap_or("")]);
+    let _ = run_cmd_status("chmod", &["600", "--", tmp_db.to_str().unwrap_or("")]);
 
     // verify_backup
     set_stage("verify_backup");
