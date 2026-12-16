@@ -145,7 +145,10 @@ async fn main() -> anyhow::Result<()> {
 
     let output = args.output.ok_or_else(|| anyhow!("--output is required"))?;
     let output_path = Path::new(&output);
-    if output_path.exists() {
+    if let Ok(md) = std::fs::symlink_metadata(output_path) {
+        if md.file_type().is_symlink() {
+            return Err(anyhow!("backup output must not be a symlink: {output}"));
+        }
         return Err(anyhow!("backup output already exists: {output}"));
     }
     if let Some(parent) = output_path.parent()
@@ -185,23 +188,40 @@ async fn main() -> anyhow::Result<()> {
     let db = open_db(database_url, database_token)
         .await
         .context("failed to open database")?;
-    let vacuum_started = std::time::SystemTime::now();
-    if let Err(error) = db.execute(&format!("VACUUM INTO '{output}'"), ()).await {
-        // 存在チェック後に第三者のバックアップが作られた場合は削除しない（TOCTOU 保護）。
-        // VACUUM INTO 開始前は存在しないため、ここで存在するファイルは本プロセスが
-        // 途中まで作ったものとみなし、それ以外は守る。
-        let created_by_us = std::fs::symlink_metadata(output_path)
-            .map(|meta| meta.created().ok() >= Some(vacuum_started))
-            .unwrap_or(false);
-        if !created_by_us {
-            return Err(anyhow::Error::new(error).context("VACUUM INTO failed"));
-        }
-        // VACUUM INTO が途中まで出力を作った場合、部分スナップショットを残さない。
-        return fail_backup_with_cleanup(
-            output_path,
+    // Write into a private temp dir (0700) then rename into place, mirroring
+    // restore_db: VACUUM INTO otherwise creates the backup with
+    // umask-derived permissions and follows a pre-planted symlink.
+    let tmp_dir = output_path.with_extension(format!("backup-tmp-{}", std::process::id()));
+    std::fs::create_dir(&tmp_dir)
+        .map_err(|e| anyhow::Error::new(e).context("failed to create backup temp dir"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp_dir, std::fs::Permissions::from_mode(0o700));
+    }
+    let tmp_output = tmp_dir.join(output_path.file_name().unwrap_or_default());
+    let tmp_output_str = tmp_output.to_string_lossy().into_owned();
+    if let Err(error) = db
+        .execute(&format!("VACUUM INTO '{tmp_output_str}'"), ())
+        .await
+    {
+        let result = fail_backup_with_cleanup(
+            &tmp_output,
             anyhow::Error::new(error).context("VACUUM INTO failed"),
         );
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        return result;
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp_output, std::fs::Permissions::from_mode(0o600));
+    }
+    if let Err(e) = std::fs::rename(&tmp_output, output_path) {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        return Err(anyhow::Error::new(e).context("failed to publish backup"));
+    }
+    let _ = std::fs::remove_dir(&tmp_dir);
 
     // Verify the snapshot can be opened and the migration ledger is intact.
     let snapshot = Builder::new_local(&output)

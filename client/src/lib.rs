@@ -1872,6 +1872,10 @@ fn format_export_generated_at(iso: &str) -> String {
 }
 
 /// `sub` は識別子なので先頭8文字だけを出す。全文・生 JWT・トークンハッシュは一切描画しない。
+fn short_hash(value: &str, count: usize) -> String {
+    value.chars().take(count).collect()
+}
+
 fn shorten_export_sub(sub: &str) -> String {
     let mut chars = sub.chars();
     let prefix: String = chars.by_ref().take(8).collect();
@@ -2499,7 +2503,7 @@ pub fn App() -> impl IntoView {
                             "LOG OUT"
                         </button>
                         <span data-testid="user-hash" class="text-green-500 border border-green-500/20 px-2">
-                            {move || user_hash.get().map(|h| h[0..8.min(h.len())].to_string()).unwrap_or_default()}
+                            {move || user_hash.get().map(|h| short_hash(&h, 8).to_string()).unwrap_or_default()}
                         </span>
                     </div>
                 </Show>
@@ -4470,8 +4474,8 @@ fn Ledger(token: String) -> impl IntoView {
                             each=move || txs.get()
                             key=|tx| tx.tx_id
                             children=move |tx| {
-                                let sender_prefix = tx.sender_hash[0..12.min(tx.sender_hash.len())].to_string();
-                                let receiver_prefix = tx.receiver_hash[0..12.min(tx.receiver_hash.len())].to_string();
+                                let sender_prefix = short_hash(&tx.sender_hash, 12);
+                                let receiver_prefix = short_hash(&tx.receiver_hash, 12);
                                 // 表示は整形済み日時、生 ISO は title 属性へ保持する。
                                 let created_at = tx.created_at.clone();
                                 let created_display = format_local_datetime(&tx.created_at);
@@ -5147,7 +5151,7 @@ where
             <div class="border border-white/10 p-8 space-y-6 h-fit">
                 <h2 lang="en" class="text-xl font-bold tracking-widest uppercase">"Submit Report"</h2>
                 <p class="text-[10px] text-gray-500">
-                    <span lang="en">"Reporter: "</span> {move || user_hash_stored.get_value()[0..8.min(user_hash_stored.get_value().len())].to_string()}
+                    <span lang="en">"Reporter: "</span> {move || short_hash(&user_hash_stored.get_value(), 8)}
                 </p>
                 // native required の検証バブルは使わず、aria-required + 独自 role=alert へ統一する。
                 // <form on:submit> で Enter 経路も同じ submit_report 検証へ集約する。

@@ -4709,11 +4709,55 @@ pub async fn auth_verify(
         }
         payload.public_key_der.clone()
     } else {
-        Some(jpki::verify_presentation(
+        let der = jpki::verify_presentation(
             &payload.presentation_token,
             payload.public_key_der.clone(),
             state.allow_mock_auth,
-        )?)
+        )?;
+        // 実証明書経路は所有証明（PoP）なしではセッションを発行しない。
+        // 公開証明書の提示だけでは秘密鍵の保持を証明できず、他人名義の
+        // セッション取得が可能になるため、fail-closed で拒否する。
+        let Some(pop) = &payload.proof_of_possession else {
+            return Err(AppError::Forbidden(
+                "proof of possession is required for certificate presentation".to_string(),
+            ));
+        };
+        // 年齢検証も mock 経路と同一ゲートを通す。
+        let birth_date =
+            birth_date.ok_or_else(|| AppError::BadRequest("birth_date is required".to_string()))?;
+        let country_code = country_code
+            .ok_or_else(|| AppError::BadRequest("country_code is required".to_string()))?;
+        validate_age(&state.age_policy, birth_date, country_code)?;
+        {
+            use base64::Engine;
+            const MAX_POP_SIGNATURE_LEN: usize = 512;
+            if pop.signature.len() > MAX_POP_SIGNATURE_LEN * 2 {
+                return Err(AppError::Unauthorized(
+                    "PoP signature is too large".to_string(),
+                ));
+            }
+            let signature = base64::engine::general_purpose::STANDARD
+                .decode(pop.signature.as_bytes())
+                .map_err(|_| {
+                    AppError::Unauthorized("Invalid PoP signature encoding".to_string())
+                })?;
+            if signature.len() > MAX_POP_SIGNATURE_LEN {
+                return Err(AppError::Unauthorized(
+                    "PoP signature is too large".to_string(),
+                ));
+            }
+            if pop.nonce != payload.nonce.as_deref().unwrap_or("") {
+                return Err(AppError::Unauthorized(
+                    "PoP nonce does not match the issued nonce".to_string(),
+                ));
+            }
+            jpki::verify_proof_of_possession(
+                &der,
+                payload.nonce.as_deref().unwrap_or(""),
+                &signature,
+            )?;
+        }
+        Some(der)
     };
 
     let user_hash = if let Some(ref verified) = verified_age {
