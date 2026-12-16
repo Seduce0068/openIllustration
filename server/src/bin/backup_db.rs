@@ -188,7 +188,6 @@ async fn main() -> anyhow::Result<()> {
     let db = open_db(database_url, database_token)
         .await
         .context("failed to open database")?;
-    let vacuum_started = std::time::SystemTime::now();
     // Write into a private temp dir (0700) then rename into place, mirroring
     // restore_db: VACUUM INTO otherwise creates the backup with
     // umask-derived permissions and follows a pre-planted symlink.
