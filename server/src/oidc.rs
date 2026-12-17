@@ -1731,7 +1731,10 @@ pub async fn backchannel_logout(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{Router, routing::{get, post}};
+    use axum::{
+        Router,
+        routing::{get, post},
+    };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     fn test_config(jwks_uri: String, token_endpoint: String) -> OidcConfig {
