@@ -5,6 +5,9 @@ use server::cli_args;
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static ROLLBACK_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Default)]
 struct Args {
@@ -87,17 +90,43 @@ fn sidecar_of(path: &Path, suffix: &str) -> PathBuf {
 /// WAL/SHM/journal が残っていると、検証時に WAL が適用されて通っても
 /// stage では `.db` 本体しかコピーされず未適用データが失われる。
 /// backup 側・target 側の両方で同じ suffix を拒否する。
+/// `symlink_metadata` を使うことで、壊れたシンボリックリンクや権限エラーも
+/// 見落とさず fail-closed で拒否する。
 fn ensure_no_sidecars(path: &Path, side: &str) -> anyhow::Result<()> {
     for suffix in ["-wal", "-shm", "-journal"] {
         let sidecar = sidecar_of(path, suffix);
-        if sidecar.exists() {
-            return Err(anyhow!(
-                "{side} has a {} sidecar; stop the server before restoring",
-                sidecar.display()
-            ));
+        match std::fs::symlink_metadata(&sidecar) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Ok(_) => {
+                return Err(anyhow!(
+                    "{side} has a {} sidecar; stop the server before restoring",
+                    sidecar.display()
+                ));
+            }
+            Err(error) => {
+                return Err(error).with_context(|| {
+                    format!("cannot inspect {side} sidecar: {}", sidecar.display())
+                });
+            }
         }
     }
     Ok(())
+}
+
+/// target パスの存在と種別を `symlink_metadata` で fail-closed に確認する。
+/// シンボリックリンク（壊れたリンクを含む）は上書き・追従を防ぐため拒否する。
+fn check_target_entry(target: &Path) -> anyhow::Result<bool> {
+    match std::fs::symlink_metadata(target) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => {
+            Err(error).with_context(|| format!("cannot inspect target path: {}", target.display()))
+        }
+        Ok(metadata) if metadata.file_type().is_symlink() => Err(anyhow!(
+            "target must not be a symlink: {}",
+            target.display()
+        )),
+        Ok(_) => Ok(true),
+    }
 }
 
 /// `<db>.instance.lock` が生存中のサーバーに保持されていないか検査する。
@@ -218,34 +247,42 @@ fn create_safety_copy(src: &Path, dst: &Path, label: &str) -> anyhow::Result<()>
     Ok(())
 }
 
-/// `cause` を保持したまま safety copy を target へ書き戻す。
+/// `cause` を保持したまま safety copy を target へ原子的に書き戻す。
+/// 0600 固定・fsync 済みの同一ディレクトリ一時ファイルへステージしてから
+/// `rename` で置換することで、書き戻し途中の破損や umask による権限緩和窓を防ぐ。
 /// 書き戻しに成功した場合は出所パスを併記し、失敗した場合は握り潰さず
 /// 元の原因と safety copy の成否を合わせたメッセージを返す。
 fn restore_safety_copy(cause: String, copy: &Path, target: &Path) -> anyhow::Error {
-    match std::fs::copy(copy, target) {
-        Ok(_) => {
-            // 書き戻し後も 0600 を維持（平文 DB の権限緩和を防ぐ）。
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                if let Err(chmod_error) =
-                    std::fs::set_permissions(target, std::fs::Permissions::from_mode(0o600))
-                {
-                    return anyhow!(
-                        "{cause}; safety copy was restored from {} but failed to set 0600: {chmod_error}",
-                        copy.display()
-                    );
-                }
-            }
+    let parent = target
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let seq = ROLLBACK_SEQ.fetch_add(1, Ordering::Relaxed);
+    let rollback_tmp = parent.join(format!(
+        ".{}.rollback-tmp-{}-{seq}",
+        target.file_name().and_then(|n| n.to_str()).unwrap_or("db"),
+        std::process::id()
+    ));
+
+    if let Err(stage_error) = create_safety_copy(copy, &rollback_tmp, "rollback staging") {
+        return anyhow!(
+            "{cause}; additionally failed to restore safety copy from {}: {stage_error:#}",
+            copy.display()
+        );
+    }
+
+    match std::fs::rename(&rollback_tmp, target) {
+        Ok(()) => anyhow!(
+            "{cause}; safety copy was restored successfully from {}",
+            copy.display()
+        ),
+        Err(rename_error) => {
+            let _ = std::fs::remove_file(&rollback_tmp);
             anyhow!(
-                "{cause}; safety copy was restored successfully from {}",
+                "{cause}; additionally failed to restore safety copy from {}: {rename_error}",
                 copy.display()
             )
         }
-        Err(copy_error) => anyhow!(
-            "{cause}; additionally failed to restore safety copy from {}: {copy_error}",
-            copy.display()
-        ),
     }
 }
 
@@ -323,7 +360,8 @@ async fn main() -> anyhow::Result<()> {
     // サイドカーを消す前に、元の状態を確認するため。生存中の instance lock
     // もここで拒否する（backup_db と同じ PID + starttime 判定）。
     ensure_restore_is_safe(&backup, &target)?;
-    if target.exists() && !args.force {
+    let target_exists = check_target_entry(&target)?;
+    if target_exists && !args.force {
         return Err(anyhow!(
             "target already exists: {} (pass --force to replace with a safety copy)",
             target.display()
@@ -344,7 +382,7 @@ async fn main() -> anyhow::Result<()> {
         ));
     }
 
-    let safety_copy = if target.exists() {
+    let safety_copy = if target_exists {
         // 1 秒以内の再 --force で安全コピーを上書きしないようミリ秒を付与する。
         // 既存の `%Y%m%dT%H%M%SZ` 形式は維持し、時刻の末尾に精度が増えるだけ。
         let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%S%.3fZ");
@@ -410,7 +448,6 @@ use common::instance_lock::read_proc_starttime;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
     static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -560,6 +597,47 @@ mod tests {
         let message = error.to_string();
         assert!(message.contains("sidecar"), "{message}");
         assert!(message.contains("target"), "{message}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dangling_sidecar_symlink_is_rejected() {
+        let dir = TempDir::new();
+        let backup = dir.path("backup.db");
+        let target = dir.path("target.db");
+        let sidecar = sidecar_of(&target, "-wal");
+        std::os::unix::fs::symlink(dir.path("nonexistent"), &sidecar)
+            .expect("create dangling symlink");
+
+        let error =
+            ensure_restore_is_safe(&backup, &target).expect_err("dangling sidecar must fail");
+        let message = error.to_string();
+        assert!(message.contains("sidecar"), "{message}");
+        assert!(message.contains("target"), "{message}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn check_target_entry_rejects_symlinks() {
+        let dir = TempDir::new();
+        let missing = dir.path("missing.db");
+        assert!(!check_target_entry(&missing).expect("missing target is Ok(false)"));
+
+        let regular = dir.path("regular.db");
+        std::fs::write(&regular, b"db").expect("write regular");
+        assert!(check_target_entry(&regular).expect("regular target is Ok(true)"));
+
+        let live_link = dir.path("live-link.db");
+        std::os::unix::fs::symlink(&regular, &live_link).expect("create live symlink");
+        let err = check_target_entry(&live_link).expect_err("live symlink must be rejected");
+        assert!(err.to_string().contains("symlink"), "{err}");
+
+        let dangling_link = dir.path("dangling-link.db");
+        std::os::unix::fs::symlink(dir.path("absent.db"), &dangling_link)
+            .expect("create dangling symlink");
+        let err =
+            check_target_entry(&dangling_link).expect_err("dangling symlink must be rejected");
+        assert!(err.to_string().contains("symlink"), "{err}");
     }
 
     #[test]
@@ -743,6 +821,12 @@ mod tests {
         );
         // safety copy の内容が target へ戻っていること（復元の成否が観測できる）。
         assert_eq!(std::fs::read(&target).unwrap(), b"safety".to_vec());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "restored target must be mode 0600");
+        }
     }
 
     #[test]
