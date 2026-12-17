@@ -4,7 +4,7 @@ use common::instance_lock::{instance_lock_owner_alive, parse_instance_lock};
 use libsql::Builder;
 use server::cli_args;
 use server::resolve_database_url;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Default)]
 struct Args {
@@ -119,32 +119,14 @@ fn ensure_no_live_instance(db_path: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// 部分的に生成されたバックアップ出力を片付けてからエラーを返す。
-/// 削除自体が失敗しても元のエラーを隠さず、利用者へは元の失敗理由を伝える。
-fn fail_backup_with_cleanup<T>(path: &Path, error: impl Into<anyhow::Error>) -> anyhow::Result<T> {
-    // 部分スナップショットの削除失敗も元エラーへ併記する（restore_db と同じ契約）。
-    match std::fs::remove_file(path) {
-        Ok(()) => Err(error.into()),
-        Err(cleanup_error) => Err(error.into()).with_context(|| {
-            format!(
-                "partial backup could not be removed: {}: {}",
-                path.display(),
-                cleanup_error
-            )
-        }),
+/// 出力先パスの事前検証を行う。
+/// シンボリックリンク・既存ファイル・ファイル名欠落・親ディレクトリ不在・
+/// SQL リテラルに埋め込めないシングルクォートを拒否する。
+fn validate_output_path(output: &str) -> anyhow::Result<&Path> {
+    let output_path = Path::new(output);
+    if output_path.file_name().is_none() {
+        return Err(anyhow!("backup output path has no file name: {output}"));
     }
-}
-
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
-    let args = parse_args()?;
-    if args.help {
-        print_help();
-        return Ok(());
-    }
-
-    let output = args.output.ok_or_else(|| anyhow!("--output is required"))?;
-    let output_path = Path::new(&output);
     if let Ok(md) = std::fs::symlink_metadata(output_path) {
         if md.file_type().is_symlink() {
             return Err(anyhow!("backup output must not be a symlink: {output}"));
@@ -160,13 +142,154 @@ async fn main() -> anyhow::Result<()> {
             parent.display()
         ));
     }
-
     // VACUUM INTO accepts a SQL string literal; reject quotes to avoid injection.
     if output.contains('\'') {
         return Err(anyhow!(
             "backup output path must not contain a single quote"
         ));
     }
+    Ok(output_path)
+}
+
+/// 0700 の一時作業ディレクトリを作成する（作成時から権限を固定し、umask による露出窓を作らない）。
+fn create_backup_temp_dir(output_path: &Path) -> anyhow::Result<PathBuf> {
+    let tmp_dir = output_path.with_extension(format!("backup-tmp-{}", std::process::id()));
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder
+        .create(&tmp_dir)
+        .map_err(|e| anyhow::Error::new(e).context("failed to create backup temp dir"))?;
+    Ok(tmp_dir)
+}
+
+/// 平文バックアップファイルの権限を所有者のみ（0600）へ制限する。失敗は黙殺しない。
+fn restrict_backup_permissions(path: &Path) -> anyhow::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).with_context(
+            || {
+                format!(
+                    "failed to set 0600 permissions on backup: {}",
+                    path.display()
+                )
+            },
+        )?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+/// ステージ済みスナップショットのテーブル数とマイグレーション台帳を検証する。
+/// 最終パスへ公開する前に呼び出し、壊れたスナップショットが一瞬でも公開されないようにする。
+async fn verify_snapshot(path: &Path) -> anyhow::Result<(i64, i64)> {
+    let snapshot = Builder::new_local(path)
+        .build()
+        .await
+        .context("failed to open backup for verification")?
+        .connect()?;
+    let mut rows = snapshot
+        .query(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'",
+            (),
+        )
+        .await
+        .context("failed to inspect backup")?;
+    let tables: i64 = match rows
+        .next()
+        .await
+        .context("failed to read backup inspection")?
+    {
+        Some(row) => row.get(0)?,
+        None => return Err(anyhow!("no inspection row")),
+    };
+    if tables == 0 {
+        return Err(anyhow!("backup has no tables"));
+    }
+
+    // マイグレーション台帳がスナップショットへ含まれていることを確認する
+    // （コメント/ヘルプの「ledger is intact」を実際に保証する）。
+    let mut rows = snapshot
+        .query("SELECT COUNT(*) FROM _migrations", ())
+        .await
+        .context("migration ledger missing in backup")?;
+    let migrations: i64 = match rows
+        .next()
+        .await
+        .context("failed to read migration ledger")?
+    {
+        Some(row) => row.get(0)?,
+        None => return Err(anyhow!("no migration ledger row")),
+    };
+    if migrations == 0 {
+        return Err(anyhow!("backup has no applied migrations"));
+    }
+    Ok((tables, migrations))
+}
+
+/// 検証済みスナップショットを `hard_link` で原子的に公開する。
+/// `rename` と異なり既存の最終パスやシンボリックリンクを上書きしない（TOCTOU 対策）。
+fn publish_backup_atomic(tmp_output: &Path, output_path: &Path) -> anyhow::Result<()> {
+    if let Err(error) = std::fs::hard_link(tmp_output, output_path) {
+        if let Ok(md) = std::fs::symlink_metadata(output_path) {
+            if md.file_type().is_symlink() {
+                return Err(anyhow!(
+                    "backup output must not be a symlink: {}",
+                    output_path.display()
+                ));
+            }
+            return Err(anyhow!(
+                "backup output already exists: {}",
+                output_path.display()
+            ));
+        }
+        return Err(anyhow::Error::new(error).context("failed to publish backup"));
+    }
+    if let Err(error) = std::fs::remove_file(tmp_output) {
+        eprintln!(
+            "warning: failed to remove staging backup after publish ({}): {error}",
+            tmp_output.display()
+        );
+    }
+    Ok(())
+}
+
+/// 一時作業ディレクトリ（中の部分バックアップを含む）を片付けてからエラーを返す。
+/// 削除自体が失敗しても元のエラーを隠さず、利用者へは元の失敗理由と残置の両方を伝える。
+fn fail_backup_with_cleanup<T>(
+    tmp_dir: &Path,
+    error: impl Into<anyhow::Error>,
+) -> anyhow::Result<T> {
+    match std::fs::remove_dir_all(tmp_dir) {
+        Ok(()) => Err(error.into()),
+        Err(cleanup_error) => Err(error.into()).with_context(|| {
+            format!(
+                "partial backup temp dir could not be removed: {}: {}",
+                tmp_dir.display(),
+                cleanup_error
+            )
+        }),
+    }
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let args = parse_args()?;
+    if args.help {
+        print_help();
+        return Ok(());
+    }
+
+    let output = args.output.ok_or_else(|| anyhow!("--output is required"))?;
+    let output_path = validate_output_path(&output)?;
+    let output_file_name = output_path
+        .file_name()
+        .ok_or_else(|| anyhow!("backup output path has no file name: {output}"))?;
 
     // 暗黙の file:local.db 既定は撤廃。--database-url または DATABASE_URL の
     // 明示設定がなければ起動しない（deploy 設定例は既に明示済み）。
@@ -188,114 +311,33 @@ async fn main() -> anyhow::Result<()> {
     let db = open_db(database_url, database_token)
         .await
         .context("failed to open database")?;
-    // Write into a private temp dir (0700) then rename into place, mirroring
-    // restore_db: VACUUM INTO otherwise creates the backup with
-    // umask-derived permissions and follows a pre-planted symlink.
-    let tmp_dir = output_path.with_extension(format!("backup-tmp-{}", std::process::id()));
-    std::fs::create_dir(&tmp_dir)
-        .map_err(|e| anyhow::Error::new(e).context("failed to create backup temp dir"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp_dir, std::fs::Permissions::from_mode(0o700));
-    }
-    let tmp_output = tmp_dir.join(output_path.file_name().unwrap_or_default());
+    // Write into a private temp dir (0700 from creation), restrict to 0600,
+    // verify tables and migration ledger while still private, then publish
+    // via hard_link so an existing file or symlink at output_path is never overwritten.
+    let tmp_dir = create_backup_temp_dir(output_path)?;
+    let tmp_output = tmp_dir.join(output_file_name);
     let tmp_output_str = tmp_output.to_string_lossy().into_owned();
     if let Err(error) = db
         .execute(&format!("VACUUM INTO '{tmp_output_str}'"), ())
         .await
     {
-        let result = fail_backup_with_cleanup(
-            &tmp_output,
+        return fail_backup_with_cleanup(
+            &tmp_dir,
             anyhow::Error::new(error).context("VACUUM INTO failed"),
         );
-        let _ = std::fs::remove_dir_all(&tmp_dir);
-        return result;
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp_output, std::fs::Permissions::from_mode(0o600));
+    if let Err(error) = restrict_backup_permissions(&tmp_output) {
+        return fail_backup_with_cleanup(&tmp_dir, error);
     }
-    if let Err(e) = std::fs::rename(&tmp_output, output_path) {
-        let _ = std::fs::remove_dir_all(&tmp_dir);
-        return Err(anyhow::Error::new(e).context("failed to publish backup"));
+    let (tables, migrations) = match verify_snapshot(&tmp_output).await {
+        Ok(counts) => counts,
+        Err(error) => return fail_backup_with_cleanup(&tmp_dir, error),
+    };
+    if let Err(error) = publish_backup_atomic(&tmp_output, output_path) {
+        return fail_backup_with_cleanup(&tmp_dir, error);
     }
     let _ = std::fs::remove_dir(&tmp_dir);
 
-    // Verify the snapshot can be opened and the migration ledger is intact.
-    let snapshot = Builder::new_local(&output)
-        .build()
-        .await
-        .map_err(|e| anyhow::Error::new(e).context("failed to open backup for verification"));
-    let snapshot = match snapshot {
-        Ok(builder) => match builder.connect() {
-            Ok(conn) => conn,
-            Err(e) => return fail_backup_with_cleanup(output_path, e),
-        },
-        Err(e) => return fail_backup_with_cleanup(output_path, e),
-    };
-    let mut rows = match snapshot
-        .query(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'",
-            (),
-        )
-        .await
-    {
-        Ok(rows) => rows,
-        Err(e) => {
-            return fail_backup_with_cleanup(
-                output_path,
-                anyhow::Error::new(e).context("failed to inspect backup"),
-            );
-        }
-    };
-    let tables: i64 = match rows.next().await {
-        Ok(Some(row)) => match row.get(0) {
-            Ok(value) => value,
-            Err(e) => return fail_backup_with_cleanup(output_path, e),
-        },
-        Ok(None) => return fail_backup_with_cleanup(output_path, anyhow!("no inspection row")),
-        Err(e) => {
-            return fail_backup_with_cleanup(
-                output_path,
-                anyhow::Error::new(e).context("failed to read backup inspection"),
-            );
-        }
-    };
-    if tables == 0 {
-        return fail_backup_with_cleanup(output_path, anyhow!("backup has no tables"));
-    }
-
-    // マイグレーション台帳がスナップショットへ含まれていることを確認する
-    // （コメント/ヘルプの「ledger is intact」を実際に保証する）。
-    let mut rows = match snapshot.query("SELECT COUNT(*) FROM _migrations", ()).await {
-        Ok(rows) => rows,
-        Err(e) => {
-            return fail_backup_with_cleanup(
-                output_path,
-                anyhow::Error::new(e).context("migration ledger missing in backup"),
-            );
-        }
-    };
-    let migrations: i64 = match rows.next().await {
-        Ok(Some(row)) => match row.get(0) {
-            Ok(value) => value,
-            Err(e) => return fail_backup_with_cleanup(output_path, e),
-        },
-        Ok(None) => {
-            return fail_backup_with_cleanup(output_path, anyhow!("no migration ledger row"));
-        }
-        Err(e) => {
-            return fail_backup_with_cleanup(
-                output_path,
-                anyhow::Error::new(e).context("failed to read migration ledger"),
-            );
-        }
-    };
-    if migrations == 0 {
-        return fail_backup_with_cleanup(output_path, anyhow!("backup has no applied migrations"));
-    }
     println!("backup_ok: output={output} tables={tables} migrations={migrations}");
     Ok(())
 }
@@ -307,8 +349,9 @@ use common::instance_lock::read_proc_starttime;
 #[cfg(test)]
 mod tests {
     use super::{
-        HELP, ensure_no_live_instance, local_db_path, parse_args_from, parse_instance_lock,
-        read_proc_starttime, resolve_database_url,
+        HELP, create_backup_temp_dir, ensure_no_live_instance, local_db_path, parse_args_from,
+        parse_instance_lock, publish_backup_atomic, read_proc_starttime, resolve_database_url,
+        restrict_backup_permissions, validate_output_path,
     };
     use common::env::EnvValue;
     use server::DatabaseUrlError;
@@ -443,6 +486,64 @@ mod tests {
     fn backup_is_allowed_without_lock_file() {
         let dir = TempDir::new();
         assert!(ensure_no_live_instance(&dir.db("app.db")).is_ok());
+
+        // validate_output_path: ファイル名欠落・シングルクォート・既存ファイル・symlink を拒否する。
+        assert!(validate_output_path("").is_err());
+        assert!(validate_output_path(&dir.db("bad'name.db")).is_err());
+
+        // create_backup_temp_dir / restrict_backup_permissions / publish_backup_atomic:
+        // 一時ディレクトリは 0700、バックアップは 0600 で作成し、既存出力は hard_link で上書き拒否する。
+        let output = dir.0.join("snapshot.db");
+        let tmp_dir = create_backup_temp_dir(&output).expect("create temp dir");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&tmp_dir)
+                .expect("stat temp dir")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o700, "temp dir must be created with mode 0700");
+        }
+        let staged = tmp_dir.join("snapshot.db");
+        std::fs::write(&staged, b"backup-bytes").expect("write staged backup");
+        restrict_backup_permissions(&staged).expect("set 0600 on staged backup");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&staged)
+                .expect("stat staged backup")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "staged backup must have mode 0600");
+        }
+
+        // TOCTOU 上書き防止: 公開先が既に存在すれば上書きせず拒否し、既存内容を保持する。
+        let existing = dir.0.join("existing.db");
+        std::fs::write(&existing, b"original").expect("seed existing target");
+        let err = publish_backup_atomic(&staged, &existing)
+            .expect_err("publish must refuse to overwrite an existing file");
+        assert!(
+            err.to_string().contains("already exists"),
+            "unexpected error: {err:#}"
+        );
+        assert_eq!(
+            std::fs::read(&existing).expect("read existing"),
+            b"original"
+        );
+
+        // 正常公開: 最終パスへ公開され、ステージングファイルは片付けられる。
+        publish_backup_atomic(&staged, &output).expect("publish backup atomically");
+        assert_eq!(
+            std::fs::read(&output).expect("read output"),
+            b"backup-bytes"
+        );
+        assert!(
+            !staged.exists(),
+            "staged file must be removed after publish"
+        );
+        std::fs::remove_dir(&tmp_dir).expect("remove empty temp dir");
     }
 
     #[test]
