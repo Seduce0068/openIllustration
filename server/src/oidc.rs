@@ -933,9 +933,64 @@ fn code_challenge(verifier: &str) -> String {
     URL_SAFE_NO_PAD.encode(digest)
 }
 
+/// OIDC JWKS レスポンスの最大サイズ（1 MiB）。
+/// 無制限の `.json()` による OOM / DoS を防ぐため、Content-Length と
+/// チャンク読取の双方で上限を強制する。
+const MAX_JWKS_RESPONSE_BYTES: usize = 1024 * 1024;
+/// OIDC トークンエンドポイント応答の最大サイズ（256 KiB）。
+const MAX_TOKEN_RESPONSE_BYTES: usize = 256 * 1024;
+
+/// 定数時間バイト列比較。長さが異なる場合も早期リターンせず、
+/// 短い側の末尾までに加えて長さの差を XOR で畳み込む。
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    let mut diff = a.len() ^ b.len();
+    let min_len = a.len().min(b.len());
+    for i in 0..min_len {
+        diff |= usize::from(a[i] ^ b[i]);
+    }
+    diff == 0
+}
+
 fn verify_at_hash(access_token: &str, expected: &str) -> bool {
     let digest = Sha256::digest(access_token.as_bytes());
-    URL_SAFE_NO_PAD.encode(&digest[..16]) == expected
+    let computed = URL_SAFE_NO_PAD.encode(&digest[..16]);
+    constant_time_eq(computed.as_bytes(), expected.as_bytes())
+}
+
+async fn read_bounded_json<T: serde::de::DeserializeOwned>(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+    kind: &str,
+) -> Result<T, AppError> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > max_bytes as u64)
+    {
+        return Err(AppError::Internal(format!(
+            "{kind} response exceeded {max_bytes} bytes"
+        )));
+    }
+    let mut bytes = Vec::new();
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                if bytes.len().saturating_add(chunk.len()) > max_bytes {
+                    return Err(AppError::Internal(format!(
+                        "{kind} response exceeded {max_bytes} bytes"
+                    )));
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            Ok(None) => break,
+            Err(e) => {
+                return Err(AppError::Internal(format!(
+                    "{kind} response read failed: {e}"
+                )));
+            }
+        }
+    }
+    serde_json::from_slice(&bytes)
+        .map_err(|e| AppError::Internal(format!("{kind} decode failed: {e}")))
 }
 
 async fn fetch_jwks(
@@ -952,10 +1007,7 @@ async fn fetch_jwks(
             "JWKS endpoint returned an error".to_string(),
         ));
     }
-    response
-        .json()
-        .await
-        .map_err(|e| AppError::Internal(format!("JWKS decode failed: {e}")))
+    read_bounded_json(response, MAX_JWKS_RESPONSE_BYTES, "JWKS").await
 }
 
 async fn exchange_code(
@@ -982,10 +1034,7 @@ async fn exchange_code(
             "token endpoint rejected the authorization code".to_string(),
         ));
     }
-    response
-        .json()
-        .await
-        .map_err(|e| AppError::Internal(format!("token response decode failed: {e}")))
+    read_bounded_json(response, MAX_TOKEN_RESPONSE_BYTES, "token response").await
 }
 
 async fn verification_key(
@@ -1056,7 +1105,11 @@ async fn verify_id_token(
             "ID token was issued in the future".to_string(),
         ));
     }
-    if claims.nonce.as_deref() != Some(expected_nonce) {
+    let nonce_matches = claims
+        .nonce
+        .as_deref()
+        .is_some_and(|actual| constant_time_eq(actual.as_bytes(), expected_nonce.as_bytes()));
+    if !nonce_matches {
         return Err(AppError::Unauthorized(
             "ID token nonce mismatch".to_string(),
         ));
@@ -1297,7 +1350,7 @@ pub async fn callback(
     // 検証し、pending を消費させない。
     let cookie_state = state_from_cookie(&headers, oidc.config.cookie_secure)
         .ok_or_else(|| AppError::Unauthorized("OIDC state mismatch".to_string()))?;
-    if cookie_state != query.state.as_str() {
+    if !constant_time_eq(cookie_state.as_bytes(), query.state.as_bytes()) {
         return Err(AppError::Unauthorized("OIDC state mismatch".to_string()));
     }
 
@@ -1673,4 +1726,154 @@ pub async fn backchannel_logout(
     }
 
     Ok(StatusCode::OK)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{
+        Router,
+        routing::{get, post},
+    };
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    fn test_config(jwks_uri: String, token_endpoint: String) -> OidcConfig {
+        OidcConfig {
+            issuer: "https://idp.example.jp".to_string(),
+            client_id: "client-1".to_string(),
+            client_secret: "secret-1".to_string(),
+            redirect_uri: "https://app.example.jp/auth/callback".to_string(),
+            authorization_endpoint: "https://idp.example.jp/auth".to_string(),
+            token_endpoint,
+            jwks_uri,
+            scopes: "openid".to_string(),
+            cookie_secure: true,
+            clock_skew_secs: DEFAULT_CLOCK_SKEW_SECS,
+            required_acr: Arc::new(Mutex::new(Vec::new())),
+            required_amr: Arc::new(Mutex::new(Vec::new())),
+            max_auth_age_secs: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    #[test]
+    fn constant_time_eq_handles_equal_and_unequal_slices() {
+        assert!(constant_time_eq(b"", b""));
+        assert!(constant_time_eq(b"state-abc-123", b"state-abc-123"));
+        assert!(!constant_time_eq(b"state-abc-123", b"state-abc-124"));
+        assert!(!constant_time_eq(b"short", b"longer"));
+        assert!(!constant_time_eq(b"longer", b"short"));
+    }
+
+    #[test]
+    fn verify_at_hash_accepts_match_and_rejects_mismatch() {
+        let token = "access-token-sample";
+        let digest = Sha256::digest(token.as_bytes());
+        let expected = URL_SAFE_NO_PAD.encode(&digest[..16]);
+        assert!(verify_at_hash(token, &expected));
+        assert!(!verify_at_hash(token, "wrong_hash_value_00000"));
+    }
+
+    #[tokio::test]
+    async fn fetch_jwks_rejects_oversized_content_length() {
+        let app = Router::new().route(
+            "/jwks",
+            get(|| async {
+                let oversized = vec![b' '; MAX_JWKS_RESPONSE_BYTES + 1];
+                (StatusCode::OK, oversized)
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = crate::build_http_client(StdDuration::from_secs(5)).expect("http client");
+        let cfg = test_config(
+            format!("http://{addr}/jwks"),
+            format!("http://{addr}/token"),
+        );
+        let err = fetch_jwks(&client, &cfg)
+            .await
+            .expect_err("oversized JWKS must be rejected");
+        match err {
+            AppError::Internal(msg) => assert!(msg.contains("exceeded"), "unexpected msg: {msg}"),
+            other => panic!("expected Internal error, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn fetch_jwks_rejects_oversized_chunked_stream() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf).await;
+                let _ = stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+                    .await;
+                let chunk_size = 64 * 1024;
+                let chunk_hdr = format!("{chunk_size:x}\r\n");
+                let chunk_data = vec![b' '; chunk_size];
+                for _ in 0..((MAX_JWKS_RESPONSE_BYTES / chunk_size) + 1) {
+                    if stream.write_all(chunk_hdr.as_bytes()).await.is_err()
+                        || stream.write_all(&chunk_data).await.is_err()
+                        || stream.write_all(b"\r\n").await.is_err()
+                    {
+                        return;
+                    }
+                }
+                let _ = stream.write_all(b"0\r\n\r\n").await;
+            }
+        });
+
+        let client = crate::build_http_client(StdDuration::from_secs(5)).expect("http client");
+        let cfg = test_config(
+            format!("http://{addr}/jwks"),
+            format!("http://{addr}/token"),
+        );
+        let err = fetch_jwks(&client, &cfg)
+            .await
+            .expect_err("oversized chunked JWKS must be rejected");
+        match err {
+            AppError::Internal(msg) => assert!(msg.contains("exceeded"), "unexpected msg: {msg}"),
+            other => panic!("expected Internal error, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn exchange_code_rejects_oversized_token_response() {
+        let app = Router::new().route(
+            "/token",
+            post(|| async {
+                let oversized = vec![b' '; MAX_TOKEN_RESPONSE_BYTES + 1];
+                (StatusCode::OK, oversized)
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = crate::build_http_client(StdDuration::from_secs(5)).expect("http client");
+        let cfg = test_config(
+            format!("http://{addr}/jwks"),
+            format!("http://{addr}/token"),
+        );
+        let Err(err) = exchange_code(&client, &cfg, "code", "verifier").await else {
+            panic!("oversized token response must be rejected");
+        };
+        match err {
+            AppError::Internal(msg) => assert!(msg.contains("exceeded"), "unexpected msg: {msg}"),
+            other => panic!("expected Internal error, got {other:?}"),
+        }
+    }
 }
