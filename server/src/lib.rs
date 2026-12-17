@@ -6570,6 +6570,39 @@ fn cid_from_pinata_response(json: &serde_json::Value) -> Result<String, AppError
     Ok(cid.to_string())
 }
 
+/// Pinata `/pinning/pinFileToIPFS` レスポンス JSON の最大許容バイト数（64 KiB）。
+const MAX_PINATA_RESPONSE_BYTES: usize = 64 * 1024;
+
+/// 外部 Pinata HTTP レスポンスを有界サイズで読み取り JSON として解析する。
+///
+/// `Content-Length` 事前検査と `chunk()` ストリーミング上限の両方でガードし、
+/// 過大レスポンスによるメモリ枯渇を防ぐ。
+async fn read_pinata_json_bounded(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<serde_json::Value, &'static str> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > max_bytes as u64)
+    {
+        return Err("response exceeds size limit");
+    }
+
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| "failed to read response body")?
+    {
+        if bytes.len().saturating_add(chunk.len()) > max_bytes {
+            return Err("response exceeds size limit");
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+
+    serde_json::from_slice(&bytes).map_err(|_| "invalid JSON response")
+}
+
 pub async fn pin_to_ipfs(
     state: &AppState,
     data: Vec<u8>,
@@ -6596,7 +6629,12 @@ pub async fn pin_to_ipfs(
         .timeout(std::time::Duration::from_secs(30))
         .send()
         .await
-        .map_err(|e| AppError::Internal(format!("Pinata request failed: {}", e)))?;
+        .map_err(|e| {
+            AppError::Internal(format!(
+                "Pinata request failed: {}",
+                describe_reqwest_error(&e)
+            ))
+        })?;
 
     if !res.status().is_success() {
         return Err(AppError::Internal(format!(
@@ -6608,16 +6646,17 @@ pub async fn pin_to_ipfs(
     // ADR-0013 P4: ピン作成成功後にレスポンス検証が失敗すると CID を取得できず
     // upload_content の補償ブロックへ到達しない。ここで孤立ピンを記録し、
     // 手動 cleanup の追跡可能性を確保する（生レスポンス・CID は出さない）。
-    let json: serde_json::Value = match res.json().await {
-        Ok(json) => json,
-        Err(_) => {
-            state
-                .metrics
-                .unpin_compensation_failures
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            return Err(AppError::Internal("Invalid Pinata response".to_string()));
-        }
-    };
+    let json: serde_json::Value =
+        match read_pinata_json_bounded(res, MAX_PINATA_RESPONSE_BYTES).await {
+            Ok(json) => json,
+            Err(_) => {
+                state
+                    .metrics
+                    .unpin_compensation_failures
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                return Err(AppError::Internal("Invalid Pinata response".to_string()));
+            }
+        };
 
     // 外部レスポンスの IpfsHash は保存前に厳密検証する（不正なら Internal）。
     match cid_from_pinata_response(&json) {
@@ -7516,3 +7555,77 @@ mod fuzz_test;
 #[cfg(test)]
 #[allow(clippy::module_inception)]
 mod tests;
+
+#[cfg(test)]
+mod pinata_response_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    async fn spawn_one_shot_http(raw_response: Vec<u8>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind loopback listener");
+        let addr = listener.local_addr().expect("local addr");
+        tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf).await;
+                let _ = stream.write_all(&raw_response).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+        format!("http://{addr}/pin")
+    }
+
+    #[tokio::test]
+    async fn read_pinata_json_bounded_accepts_valid_json_within_limit() {
+        let body = r#"{"IpfsHash":"QmTestHash123"}"#;
+        let raw = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let url = spawn_one_shot_http(raw.into_bytes()).await;
+        let client = build_http_client(Duration::from_secs(5)).expect("http client");
+        let response = client.get(url).send().await.expect("send request");
+        let json = read_pinata_json_bounded(response, body.len())
+            .await
+            .expect("exact-limit JSON should succeed");
+        assert_eq!(json["IpfsHash"], "QmTestHash123");
+    }
+
+    #[tokio::test]
+    async fn read_pinata_json_bounded_rejects_oversized_content_length() {
+        let body = format!(r#"{{"IpfsHash":"{}"}}"#, "a".repeat(128));
+        let raw = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let url = spawn_one_shot_http(raw.into_bytes()).await;
+        let client = build_http_client(Duration::from_secs(5)).expect("http client");
+        let response = client.get(url).send().await.expect("send request");
+        let err = read_pinata_json_bounded(response, 64)
+            .await
+            .expect_err("oversized Content-Length should be rejected");
+        assert_eq!(err, "response exceeds size limit");
+    }
+
+    #[tokio::test]
+    async fn read_pinata_json_bounded_rejects_oversized_chunked_body() {
+        let payload = format!(r#"{{"IpfsHash":"{}"}}"#, "b".repeat(128));
+        let raw = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{}\r\n0\r\n\r\n",
+            payload.len(),
+            payload
+        );
+        let url = spawn_one_shot_http(raw.into_bytes()).await;
+        let client = build_http_client(Duration::from_secs(5)).expect("http client");
+        let response = client.get(url).send().await.expect("send request");
+        let err = read_pinata_json_bounded(response, 64)
+            .await
+            .expect_err("oversized chunked body should be rejected");
+        assert_eq!(err, "response exceeds size limit");
+    }
+}
