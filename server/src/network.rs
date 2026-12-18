@@ -300,6 +300,97 @@ pub fn is_ipv4(ip: IpAddr) -> bool {
     matches!(ip, IpAddr::V4(_))
 }
 
+fn is_non_global_ipv4(v4: Ipv4Addr) -> bool {
+    let octets = v4.octets();
+    v4.is_private()
+        || v4.is_loopback()
+        || v4.is_link_local()
+        || v4.is_unspecified()
+        || v4.is_broadcast()
+        || v4.is_multicast()
+        || v4.is_documentation()
+        // 0.0.0.0/8 ("this" network, RFC 1122)
+        || octets[0] == 0
+        // 100.64.0.0/10 (Shared Address Space / CGNAT, RFC 6598)
+        || (octets[0] == 100 && (octets[1] & 0b1100_0000) == 64)
+        // 192.0.0.0/24 (IETF Protocol Assignments, RFC 6890)
+        || (octets[0] == 192 && octets[1] == 0 && octets[2] == 0)
+        // 198.18.0.0/15 (Benchmarking, RFC 2544)
+        || (octets[0] == 198 && (octets[1] == 18 || octets[1] == 19))
+        // 240.0.0.0/4 (Reserved for future use, RFC 1112)
+        || octets[0] >= 240
+}
+
+fn embedded_ipv4_from_segments(hi: u16, lo: u16) -> Ipv4Addr {
+    Ipv4Addr::from((u32::from(hi) << 16) | u32::from(lo))
+}
+
+/// 外部通信（OIDC / IPFS 等）の宛先として危険な非グローバル IP かを判定する。
+///
+/// IPv4-mapped (`::ffff:a.b.c.d`) / IPv4-compatible (`::a.b.c.d`) は
+/// `canonical_ip` で IPv4 へ正規化してから判定し、NAT64 (`64:ff9b::/96`) や
+/// 6to4 (`2002::/16`) の埋め込み IPv4 も展開して非グローバル宛先を拒否する。
+pub(crate) fn is_non_global_ip(ip: IpAddr) -> bool {
+    match canonical_ip(ip) {
+        IpAddr::V4(v4) => is_non_global_ipv4(v4),
+        IpAddr::V6(v6) => {
+            if v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || v6.is_unique_local()
+                || v6.is_unicast_link_local()
+            {
+                return true;
+            }
+            let segments = v6.segments();
+            // fec0::/10 (deprecated site-local)
+            if (segments[0] & 0xffc0) == 0xfec0 {
+                return true;
+            }
+            // 100::/64 (Discard-Only, RFC 6666)
+            if segments[0] == 0x0100 && segments[1..4] == [0; 3] {
+                return true;
+            }
+            // 2001:db8::/32 (Documentation, RFC 3849)
+            if segments[0] == 0x2001 && segments[1] == 0x0db8 {
+                return true;
+            }
+            // 2001::/32 (Teredo, RFC 4380)
+            if segments[0] == 0x2001 && segments[1] == 0x0000 {
+                return true;
+            }
+            // 64:ff9b:1::/48 (Local-Use NAT64, RFC 8215)
+            if segments[0] == 0x0064 && segments[1] == 0xff9b && segments[2] == 0x0001 {
+                return true;
+            }
+            // 64:ff9b::/96 (Well-Known NAT64, RFC 6052)
+            if segments[0] == 0x0064 && segments[1] == 0xff9b && segments[2..6] == [0; 4] {
+                return is_non_global_ipv4(embedded_ipv4_from_segments(segments[6], segments[7]));
+            }
+            // 2002::/16 (6to4, RFC 3056)
+            if segments[0] == 0x2002 {
+                return is_non_global_ipv4(embedded_ipv4_from_segments(segments[1], segments[2]));
+            }
+            false
+        }
+    }
+}
+
+/// IPv4-mapped / IPv4-compatible を正規化したうえでループバックかを判定する。
+pub(crate) fn is_loopback_ip(ip: IpAddr) -> bool {
+    canonical_ip(ip).is_loopback()
+}
+
+/// 外部通信先 IP を許可するか判定する。
+/// `allow_loopback` が true（開発用 mock モード等）でも、ループバック以外の
+/// プライベート・リンクローカル・クラウドメタデータ等の非グローバル IP は常に拒否する。
+pub(crate) fn is_allowed_outbound_ip(ip: IpAddr, allow_loopback: bool) -> bool {
+    if allow_loopback && is_loopback_ip(ip) {
+        return true;
+    }
+    !is_non_global_ip(ip)
+}
+
 /// `ALLOW_IPV4_LOCALHOST=1` のとき 127.0.0.0/8 のみ IPv4 を許可（ローカル開発用）。
 ///
 /// この関数はリクエストごとに呼ばれるため、不正値をここで起動拒否できない。
@@ -771,5 +862,89 @@ mod tests {
             validated_ranges(entries),
             vec!["203.0.113.0/24", "::ffff:10.0.0.0/8", "2001:db8::/32"]
         );
+    }
+
+    #[test]
+    fn outbound_ip_policy_blocks_non_global_and_allows_global() {
+        let always_blocked = [
+            "0.0.0.0",
+            "0.1.2.3",
+            "10.0.0.1",
+            "100.64.0.1",
+            "100.127.255.254",
+            "169.254.169.254",
+            "172.16.0.1",
+            "172.31.255.254",
+            "192.0.0.1",
+            "192.0.2.1",
+            "192.168.1.1",
+            "198.18.0.1",
+            "198.51.100.1",
+            "203.0.113.1",
+            "224.0.0.1",
+            "240.0.0.1",
+            "255.255.255.255",
+            "::",
+            "fc00::1",
+            "fd12:3456::1",
+            "fe80::1",
+            "fec0::1",
+            "ff02::1",
+            "100::1",
+            "2001:db8::1",
+            "2001::1",
+            "::ffff:169.254.169.254",
+            "::ffff:10.0.0.1",
+            "::10.0.0.1",
+            "64:ff9b::169.254.169.254",
+            "64:ff9b:1::1",
+            "2002:7f00:0001::1",
+            "2002:a9fe:a9fe::1",
+        ];
+        for raw in always_blocked {
+            let ip: IpAddr = raw.parse().expect("valid ip");
+            assert!(is_non_global_ip(ip), "{raw} must be non-global");
+            assert!(
+                !is_allowed_outbound_ip(ip, false),
+                "{raw} must be blocked in production"
+            );
+            assert!(
+                !is_allowed_outbound_ip(ip, true),
+                "{raw} must remain blocked even when loopback is allowed"
+            );
+        }
+
+        let loopbacks = [
+            "127.0.0.1",
+            "127.0.0.2",
+            "::1",
+            "::ffff:127.0.0.1",
+            "::127.0.0.1",
+        ];
+        for raw in loopbacks {
+            let ip: IpAddr = raw.parse().expect("valid ip");
+            assert!(is_loopback_ip(ip), "{raw} must be loopback");
+            assert!(
+                !is_allowed_outbound_ip(ip, false),
+                "{raw} must be blocked in production"
+            );
+            assert!(
+                is_allowed_outbound_ip(ip, true),
+                "{raw} must be allowed when allow_loopback=true"
+            );
+        }
+
+        let globals = [
+            "1.1.1.1",
+            "8.8.8.8",
+            "93.184.216.34",
+            "2606:4700:4700::1111",
+        ];
+        for raw in globals {
+            let ip: IpAddr = raw.parse().expect("valid ip");
+            assert!(!is_non_global_ip(ip), "{raw} must be global");
+            assert!(is_allowed_outbound_ip(ip, false));
+            assert!(is_allowed_outbound_ip(ip, true));
+        }
     }
 }

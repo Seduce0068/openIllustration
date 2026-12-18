@@ -2062,18 +2062,80 @@ pub fn production_allowed_origins_error(
     if has_valid_origin { None } else { Some(ERROR) }
 }
 
-/// 本番・テスト共通の HTTP クライアントを組み立てる。
+/// DNS 解決結果を SSRF 防御ポリシーで検証する純粋関数（fail-closed）。
 ///
-/// `Policy::none()` で全リダイレクトを拒否する。IPFS ゲートウェイ（および
-/// OIDC エンドポイント）が 3xx でクラウドメタデータ等の内部アドレスへ
-/// リダイレクトしても、CID 検証やゲートウェイ URL 検証をすり抜けて
-/// 内部へ到達しないようにするための必須設定である。
+/// 解決結果が空、または 1 つでも許可されない IP（本番は非グローバル IP 全般、
+/// mock 時はループバック以外の非グローバル IP）を含む場合は拒否する。
+pub(crate) fn validate_resolved_addrs(
+    addrs: Vec<std::net::SocketAddr>,
+    allow_loopback: bool,
+) -> std::io::Result<Vec<std::net::SocketAddr>> {
+    if addrs.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AddrNotAvailable,
+            "DNS returned no addresses",
+        ));
+    }
+    if addrs
+        .iter()
+        .any(|addr| !network::is_allowed_outbound_ip(addr.ip(), allow_loopback))
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "DNS resolved to a disallowed IP address",
+        ));
+    }
+    Ok(addrs)
+}
+
+/// DNS 再バインド（TOCTOU）を防ぐカスタム DNS リゾルバ。
+///
+/// `reqwest` が接続先ソケットを確立する直前の解決結果のみを検証し、
+/// 検証済みの `SocketAddr` 群をそのまま接続層へ渡す。
+struct SafeDnsResolver {
+    allow_loopback: bool,
+}
+
+impl SafeDnsResolver {
+    const fn new(allow_loopback: bool) -> Self {
+        Self { allow_loopback }
+    }
+}
+
+impl reqwest::dns::Resolve for SafeDnsResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_string();
+        let allow_loopback = self.allow_loopback;
+        Box::pin(async move {
+            let resolved: Vec<std::net::SocketAddr> =
+                tokio::net::lookup_host((host.as_str(), 0)).await?.collect();
+            let allowed = validate_resolved_addrs(resolved, allow_loopback)?;
+            let iter: reqwest::dns::Addrs = Box::new(allowed.into_iter());
+            Ok(iter)
+        })
+    }
+}
+
+/// 本番・テスト共通の HTTP クライアントを組み立てる（DNS ポリシー明示版）。
+///
+/// `Policy::none()` で全リダイレクトを拒否し、`SafeDnsResolver` で DNS 解決結果の
+/// 非グローバル IP（DNS 再バインドを含む）を接続前に fail-closed で遮断する。
 /// 3xx は追従されず、そのままレスポンスとして呼び出し側へ返る。
-pub(crate) fn build_http_client(timeout: Duration) -> reqwest::Result<Client> {
+pub(crate) fn build_http_client_with_dns_policy(
+    timeout: Duration,
+    allow_loopback: bool,
+) -> reqwest::Result<Client> {
     Client::builder()
         .timeout(timeout)
         .redirect(Policy::none())
+        .dns_resolver(Arc::new(SafeDnsResolver::new(allow_loopback)))
         .build()
+}
+
+/// テスト共通の HTTP クライアントを組み立てる（ローカルモックサーバ接続を許可）。
+#[cfg(test)]
+pub(crate) fn build_http_client(timeout: Duration) -> reqwest::Result<Client> {
+    build_http_client_with_dns_policy(timeout, true)
 }
 
 /// SQLite/libSQL の外部キー制約をコネクション単位で有効化する。
@@ -2766,8 +2828,11 @@ pub async fn run() -> anyhow::Result<()> {
     let shared_state = Arc::new(AppState {
         db: Arc::new(db),
         read_db: read_pool,
-        http_client: build_http_client(oidc_http_timeout(oidc_timeout_input))
-            .map_err(|e| anyhow::anyhow!("Failed to build HTTP client: {e}"))?,
+        http_client: build_http_client_with_dns_policy(
+            oidc_http_timeout(oidc_timeout_input),
+            allow_mock_auth,
+        )
+        .map_err(|e| anyhow::anyhow!("Failed to build HTTP client: {e}"))?,
         jwt_keys: Arc::new(jwt_keys),
         allow_mock_auth,
         expose_internal_errors,
@@ -5151,7 +5216,7 @@ pub fn redact_url(url: &str) -> String {
 }
 
 /// `reqwest::Error` の詳細には URL が含まれ得るため、分類だけを返す。
-fn describe_reqwest_error(error: &reqwest::Error) -> &'static str {
+pub(crate) fn describe_reqwest_error(error: &reqwest::Error) -> &'static str {
     if error.is_timeout() {
         "timeout"
     } else if error.is_connect() {
