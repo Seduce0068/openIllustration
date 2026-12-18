@@ -71,14 +71,24 @@ fn sidecar_of(path: &Path, suffix: &str) -> PathBuf {
 /// restore_db と同じ fail-closed 判定。WAL/SHM/journal が残っていると、
 /// 検証時に WAL が適用されて通ってもファイル本体だけを運んだ場合に未適用
 /// データが失われる。libsql が WAL を checkpoint する前に検査する必要がある。
+/// `symlink_metadata` を使うことで、壊れたシンボリックリンクや権限エラーも
+/// 見落とさず fail-closed で拒否する。
 fn ensure_no_sidecars(path: &Path) -> anyhow::Result<()> {
     for suffix in ["-wal", "-shm", "-journal"] {
         let sidecar = sidecar_of(path, suffix);
-        if sidecar.exists() {
-            return Err(anyhow!(
-                "backup has a {} sidecar; stop the server before verifying",
-                sidecar.display()
-            ));
+        match std::fs::symlink_metadata(&sidecar) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Ok(_) => {
+                return Err(anyhow!(
+                    "backup has a {} sidecar; stop the server before verifying",
+                    sidecar.display()
+                ));
+            }
+            Err(error) => {
+                return Err(error).with_context(|| {
+                    format!("cannot inspect backup sidecar: {}", sidecar.display())
+                });
+            }
         }
     }
     Ok(())
@@ -431,6 +441,21 @@ mod tests {
             std::fs::remove_file(&sidecar).expect("remove sidecar");
         }
         assert!(verify_backup_at(&backup).await.is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dangling_sidecar_symlink_is_rejected() {
+        let dir = TempDir::new();
+        let backup = dir.db("backup.db");
+        let sidecar = sidecar_of(&backup, "-wal");
+        std::os::unix::fs::symlink(dir.db("nonexistent"), &sidecar)
+            .expect("create dangling symlink");
+
+        let error = ensure_no_sidecars(&backup).expect_err("dangling sidecar symlink must fail");
+        let message = error_text(&error);
+        assert!(message.contains("sidecar"), "{message}");
+        assert!(message.contains("-wal"), "{message}");
     }
 
     // --- verify_backup_at: 実 libsql による構造検証 ---

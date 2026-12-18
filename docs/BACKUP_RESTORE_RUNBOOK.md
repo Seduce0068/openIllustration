@@ -668,7 +668,7 @@ rm -- /path/to/local.db.pre-restore-<timestamp>
 ## 検証済み事項（2026-11-18）
 
 - `verify_backup` の判定を純粋関数 / 境界関数へ分離し、
-  `server/src/bin/verify_backup.rs` に19テストを追加した。実 libsql の一時 DB で
+  `server/src/bin/verify_backup.rs` に20テストを追加した。実 libsql の一時 DB で
   正常系・空 DB・台帳欠落・台帳空・不存在ファイル・非 SQLite ファイルを検証する。
 - argv の `--database-token` は値をエコーせずに拒否されることを実 CLI で確認した
   （`Error: --database-token is not accepted; set DATABASE_TOKEN in the environment instead`、

@@ -79,7 +79,7 @@ JPKI、JPYC、第三者検証可能な監査は、実装前だからといって
   追加された5件はいずれも `server/src/tests.rs` のサーバー側テスト（MET-02 の4件と PAY-05 の1件）である。
   今回の3CLIへのテスト追加（doctor 54件（既存29件＋境界テスト7件＋OIDC URL検証3件＋
   oidc_required_assurance1件＋設定検証3件＋ヘルプ優先2件＋AUDIT_EXPECT_ROOT1件＋
-  AGE_POLICY_CONFIGURED3件＋バックアップ/TZ診断3件＋バックアップ生値判定1件＋LOG_FORMAT診断1件） / verify_audit_export 20件 / verify_backup 19件）も
+  AGE_POLICY_CONFIGURED3件＋バックアップ/TZ診断3件＋バックアップ生値判定1件＋LOG_FORMAT診断1件） / verify_audit_export 20件 / verify_backup 20件）も
   全て `server/src/bin/` 配下のサーバー側 bin テストであり、E2E 定義数は当時59件のまま（現在69件）。
   直近の SSRF 2件 / XFF 11件 / doctor 追加4件もサーバー側テストであり、E2E 定義数は当時59件のまま（現在69件）。
    直近の年齢ゲート共通化（callback / refresh の設定必須403）・TZ 境界・`/me/export` の
@@ -132,7 +132,7 @@ JPKI、JPYC、第三者検証可能な監査は、実装前だからといって
 | 透明性ダッシュボード | `build_mod_stats` の空/同数/定足数未達/月境界、認可（未認証401・未設定/未登録/BAN済み403）、個人情報非含有、実DB集計を `server/src/tests.rs` で検証。公開集計ルートは MOD-13 の5件で検証。E2E は `e2e/tests/moderation.spec.ts` で表示と403を確認（R5-09） | 運用者限定の認証内集計。公開範囲は [ADR-0008](adr/ADR-0008-moderation-stats-publication.md) で決定済み（認証済み利用者向け公開・未認証は401）。段階2の公開ルート `GET /mod/stats/public` は実装済み（MOD-13、運用者認可なし）。クライアントは初期表示で `/mod/stats` を0本とし、オプイン押下時のみプローブする。403 は一般画面へ描画しない。`quorum_not_met` は `totals` のみで月次表には含めない |
 | 通報理由の要約 | `common::summarize_reason` の単体テスト（空・119/120/121 Unicode文字境界・日本語・`@` を含むトークン／`://` を含むトークン／`www.` で始まるトークン／IPv4 らしいドット区切り／Unicode 数字4連続（全角含む）の `[redacted]` 置換、4桁ちょうど境界）と `GET /mod/reports` の統合テスト（要約値のみ返却、全文・PII 非露出、認証必須・Reported 限定・新着順・運用者非限定の維持） | DB 全文と監査エクスポートの本文は変更しない（EXPORT-04 のマスクは従来どおり）。第三者公開範囲は [ADR-0008](adr/ADR-0008-moderation-stats-publication.md) で決定済み（要約は集計レスポンスへ含めない） |
 | データエクスポート | `GET /me/export` の全12表網羅・他ユーザー非漏えい・空ユーザー・機微項目除外・`reason`/`details` マスク・未認証401・ヘッダを `server/src/tests.rs` の `me_export_*` で検証（R5-04）。全12表が単一の読み取りトランザクション内で読み切られること（`debug_assert!`）と、別接続の未コミット BAN 書き込みに対して書き込み前の単一時点スナップショットを返すことを2件で検証。E2E は `e2e/tests/export.spec.ts` の定義3件でダウンロード・401表示・ダウンロード開始失敗を確認（chromium で3/3 pass） | 削除権（erase）は未実装。法務・外部アンカー・バックアップ消去方針の決定後に着手（詳細設計「9. データ主体の権利」） |
-| 監査CLI | `sign_audit_export` の鍵権限検査（0600/0400・親ディレクトリ0700）・`DATABASE_TOKEN` 環境変数限定（`--database-token` 拒否）・出力 `create_new` による上書き拒否を下記 AUDIT-02 で仕様化。検証系CLIは下記 CLI-01〜03 を参照 | 実装は完了。`sign_audit_export` は bin 内に17テスト（鍵権限・トークン・上書き拒否10件＋include_reasons本番ガード2件＋DB接続先必須化5件）、`doctor` 54件（既存29件＋境界テスト7件＋OIDC URL検証3件＋oidc_required_assurance1件＋設定検証3件＋ヘルプ優先2件＋AUDIT_EXPECT_ROOT1件＋AGE_POLICY_CONFIGURED3件＋バックアップ/TZ診断3件＋バックアップ生値判定1件＋LOG_FORMAT診断1件） / `verify_audit_export` 20件 / `verify_backup` 19件の bin テストを追加済み。匿名化・外部アンカーは未実装 |
+| 監査CLI | `sign_audit_export` の鍵権限検査（0600/0400・親ディレクトリ0700）・`DATABASE_TOKEN` 環境変数限定（`--database-token` 拒否）・出力 `create_new` による上書き拒否を下記 AUDIT-02 で仕様化。検証系CLIは下記 CLI-01〜03 を参照 | 実装は完了。`sign_audit_export` は bin 内に17テスト（鍵権限・トークン・上書き拒否10件＋include_reasons本番ガード2件＋DB接続先必須化5件）、`doctor` 54件（既存29件＋境界テスト7件＋OIDC URL検証3件＋oidc_required_assurance1件＋設定検証3件＋ヘルプ優先2件＋AUDIT_EXPECT_ROOT1件＋AGE_POLICY_CONFIGURED3件＋バックアップ/TZ診断3件＋バックアップ生値判定1件＋LOG_FORMAT診断1件） / `verify_audit_export` 20件 / `verify_backup` 20件の bin テストを追加済み。匿名化・外部アンカーは未実装 |
 | 監査一覧API | `GET /content/{cid}/audit` が最新 MAX_AUDIT_LIST(500) 件を `log_id DESC` で返すこと、FORENSIC_TIMELINE がその順序で描画されることを仕様化（AUDIT-04） | 実装済み。サーバー側 `get_content_audit_caps_at_max_audit_list`（501件投入で先頭501・末尾2・降順）。`previous_log_hash` 非含有・`reason` マスクのためレスポンス単体の連鎖検証は不可。完全検証は署名付きエクスポート/DB（AUDIT-01） |
 | 性質テスト（proptest） | `server` の `property_tests` 4件（金額換算・CID 形式・理由要約の境界と冪等・Unicode 文字境界）、各128ケース。`proptest` は `server/Cargo.toml` の dev-dependencies（1.12）。年齢判定の proptest は認証行を参照 | 実JPKI実機・実チェーンとの突き合わせは未実施 |
 | 直近の未コミット変更の反映（2026-11-18） | 監査タイムラインの `reason` 要約と `entry_hash` 生値維持1件、投票署名 v2 の4件（全フィールド束縛・正常系受理・旧 v1 署名拒否・別投票者向け署名の転用拒否）、一覧の `price` NULL を0として返す1件、エクスポート解析失敗時の固定文言表示1件 | サーバー側6件は `server/src/tests.rs`、クライアント側1件は `client/src/lib.rs`。E2E 定義数は当時59件のまま（現在69件）。対応ゲートは AUDIT-03 / MOD-12 / CONTENT-10 / EXPORT-11 |
@@ -318,7 +318,7 @@ auth 3件・export 3件・全体69件を維持する。
 | PROP-04 | `prop_summarize_reason_truncates_safe_text_at_char_boundary` | PII を含まない文字（あ / 知 / A / b / 空白 / 改行 / 🍣 / 。、0..=160個）で、120文字以下は等価、超過は先頭119文字＋`…` に切り詰め（Unicode 境界を維持） | 実装済み（128ケース）。下記「proptest の検証（PROP-01〜04）」を参照 |
 | CLI-01 | `doctor` の純粋関数化と引数・設定判定（R5-06 / R4-01） | `parse_args_from` / `check_all_with` / `should_fail` を純粋関数として検証。23カテゴリ固定、秘密値非出力、既定は警告のみで exit 0、`--strict` は問題検出時のみ exit 1 | 実装済み。`server/src/bin/doctor.rs` に54テスト（既存29件＋境界テスト7件＋OIDC URL検証3件＋oidc_required_assurance1件＋設定検証3件＋ヘルプ優先2件＋AUDIT_EXPECT_ROOT1件＋AGE_POLICY_CONFIGURED3件＋バックアップ/TZ診断3件＋バックアップ生値判定1件＋LOG_FORMAT診断1件）を追加（ネットワーク設定警告4件を含む）。下記「3CLIの純粋関数化と自動テスト（CLI-01〜03）」を参照 |
 | CLI-02 | `verify_audit_export` の `--expect-root` と検証結果の純粋関数化 | version 3 のみ受理し v1/v2 は fail-closed 拒否。改ざん entry / root / 署名を拒否。`--expect-root` は大小文字を区別せず照合し、不一致は `audit root mismatch` で拒否。受理・拒否いずれも理由本文と秘密値を出力しない | 実装済み。`server/src/bin/verify_audit_export.rs` に当初17件を追加し、現在は20件（HELP不変テスト等を追加）。`VerificationOutcome` / `verify_export` を純粋化。下記「3CLIの純粋関数化と自動テスト（CLI-01〜03）」を参照 |
-| CLI-03 | `verify_backup` の `--database-token` 拒否と sidecar fail-closed | `--database-token` は argv で受け付けず値もエコーしない（`DATABASE_TOKEN` 環境変数のみ）。`-wal` / `-shm` / `-journal` サイドカーが残っていれば DB を開く前に拒否。成功行は `backup_verification: OK tables=N migrations=N`、失敗時は stdout にエラー本文を出さない | 実装済み。`server/src/bin/verify_backup.rs` に当初17件を追加し、現在は19件（HELP不変テスト等を追加）。`parse_args_from` / `decide_output` / `ensure_no_sidecars` / `verify_backup_at` を境界化。下記「3CLIの純粋関数化と自動テスト（CLI-01〜03）」を参照 |
+| CLI-03 | `verify_backup` の `--database-token` 拒否と sidecar fail-closed | `--database-token` は argv で受け付けず値もエコーしない（`DATABASE_TOKEN` 環境変数のみ）。`-wal` / `-shm` / `-journal` サイドカーが残っていれば DB を開く前に拒否。成功行は `backup_verification: OK tables=N migrations=N`、失敗時は stdout にエラー本文を出さない | 実装済み。`server/src/bin/verify_backup.rs` に当初17件を追加し、現在は20件（HELP不変テスト・dangling sidecar symlink 拒否テスト等を追加）。`parse_args_from` / `decide_output` / `ensure_no_sidecars` / `verify_backup_at` を境界化。下記「3CLIの純粋関数化と自動テスト（CLI-01〜03）」を参照 |
 | AUDIT-03 | `GET /content/{cid}/audit` の理由マスクと `entry_hash` 維持 | `reason` は `summarize_reason` の結果のみで、メール・URL・4桁数字・DB 全文が漏れない。`entry_hash` は生 `reason` から計算した DB の生値と一致し、DB 全文は不変 | 実装済み（`test_get_content_audit_masks_reason_but_preserves_entry_hash`）。下記「監査理由マスク・投票署名 v2・価格 NULL・エクスポート解析の検証」を参照 |
 | AUDIT-04 | `GET /content/{cid}/audit` の取得上限・新着順と検証限界 | 最新 MAX_AUDIT_LIST(500) 件を `log_id` 新しい順（DESC）で返す。501件投入なら先頭 `log_id=501`・末尾 `2`・全体降順（最古の1は除外）。古い行はAPIから参照不可で、完全検証には署名付きエクスポート/DBを使用。レスポンスには `previous_log_hash` が無く `reason` はマスクされるため、レスポンス単体でのハッシュ連鎖検証は成立しない | 実装済み（`get_content_audit` の `ORDER BY log_id DESC LIMIT ?`）。サーバー側テスト `get_content_audit_caps_at_max_audit_list` が501件投入・500件返却・先頭501・末尾2・降順を検証。E2E は `e2e/tests/integrity.spec.ts` の `/audit` モック（log_id DESC の3件）で FORENSIC_TIMELINE の表示順が新しい順であることを検証。完全な連鎖検証は AUDIT-01（署名付きエクスポート/DB）を参照 |
 | MOD-12 | 投票署名 v2 と投票者束縛（旧形式拒否） | 署名対象は `domain: "moderation-vote-v2"` / `report_id` / `result` / `juror_hash`。旧 v1 形式の署名と別投票者向けに束縛された署名は401で拒否し票を記録しない。正常系は受理され1票が記録される | 実装済み。サーバー側テスト4件（`test_moderation_vote_message_v2_binds_all_fields` / `test_vote_v2_signature_accepted` / `test_vote_rejects_legacy_v1_signature` / `test_vote_rejects_signature_bound_to_other_juror`）。下記同節を参照 |
@@ -695,7 +695,7 @@ HT/DB トークン関連の3件（`help_text_does_not_advertise_database_token` 
 `TOP-SECRET-INVESTIGATION-NOTE-DO-NOT-LEAK` を理由本文へ含めても受理・拒否のどちらの出力にも
 漏れないことを検証する。
 
-#### CLI-03: `verify_backup`（`server/src/bin/verify_backup.rs`、19テスト）
+#### CLI-03: `verify_backup`（`server/src/bin/verify_backup.rs`、20テスト）
 
 - 使用形は `verify_backup --input PATH`。`parse_args_from` は環境変数・プロセス引数を読まない。
 - `--database-token` は argv で受け付けず、
@@ -715,7 +715,7 @@ HT/DB トークン関連の3件（`help_text_does_not_advertise_database_token` 
 | --- | --- | --- |
 | 引数パース | 6 | `parse_args_accepts_backup_path` / `parse_args_accepts_help_without_input` / `parse_args_rejects_missing_input_value` / `parse_args_rejects_missing_required_input` / `parse_args_rejects_unknown_argument` / `database_token_argument_is_rejected_without_leaking_value` |
 | 出力判定 | 3 | `success_output_keeps_existing_format` / `failure_has_no_stdout_and_exit_code_one` / `failure_never_writes_error_text_to_stdout` |
-| サイドカー | 2 | `sidecar_suffixes_are_appended_to_full_path` / `sidecars_are_rejected_before_opening_the_backup` |
+| サイドカー | 3 | `sidecar_suffixes_are_appended_to_full_path` / `sidecars_are_rejected_before_opening_the_backup` / `dangling_sidecar_symlink_is_rejected` |
 | 構造検証 | 6 | `valid_backup_is_accepted` / `empty_database_is_rejected` / `missing_migration_ledger_is_rejected` / `empty_migration_ledger_is_rejected` / `nonexistent_file_is_rejected` / `non_sqlite_file_is_rejected` |
 | 境界・回帰 | 2 | `help_text_does_not_advertise_database_token` / `option_like_value_is_rejected_without_echo` |
 
@@ -728,11 +728,11 @@ CLI-01〜03 に加え、`server/src/bin/` 配下の全 bin について実装済
 | --- | --- | --- |
 | `backup_db` | 17件 | `VACUUM INTO` の一貫スナップショット、上書き拒否、生存ロックの fail-closed、DB 接続先必須化 |
 | `doctor` | 54件 | 23カテゴリの設定診断、`--strict` 判定、秘密値非出力 |
-| `restore_db` | 21件 | 引数検証、サイドカー拒否、生存ロック両側検査、復元前検証とロールバック安全コピー |
+| `restore_db` | 23件 | 引数検証、サイドカー拒否、生存ロック両側検査、復元前検証とロールバック安全コピー |
 | `sign_audit_export` | 17件 | 署名鍵権限、親ディレクトリ権限、`DATABASE_TOKEN` 限定、出力上書き拒否、include_reasons 本番ガード、DB 接続先必須化 |
 | `verify_audit_export` | 20件 | v3 スナップショット検証、`--expect-root` 照合、改ざん拒否 |
 | `verify_audit_log` | 14件 | `expect-root` 照合、v1/v2 連鎖検証、root 不一致拒否、DB 接続先必須化 |
-| `verify_backup` | 19件 | `--database-token` 拒否、サイドカー fail-closed、構造検証 |
+| `verify_backup` | 20件 | `--database-token` 拒否、サイドカー fail-closed、構造検証 |
 
 DB 接続3 CLI（`backup_db` / `sign_audit_export` / `verify_audit_log`）は暗黙の `file:local.db` 既定を撤廃した。
 `server/src/lib.rs` の共通ヘルパ `resolve_database_url(cli, env)` が `--database-url` と `DATABASE_URL` を解決し、
@@ -786,7 +786,7 @@ stop→wrapper→start を併設してから有効化し、配置後に手動1�
 本節の各 bin テスト数は変更しない。
 
 - R2-SERVER の `backup_db` / `restore_db` 中途失敗クリーンアップと staging 検証も
-  既存 CLI テスト数（`backup_db` 17件 / `restore_db` 21件）を維持する。`backup_db` は
+  既存 CLI テスト数（`backup_db` 17件 / `restore_db` 23件）を維持する。`backup_db` は
   `VACUUM INTO` 失敗時に部分出力を削除し、`restore_db` は safety copy / staging tmp の
   中途失敗で部分ファイルを削除して staging 検証後に `rename` する。置換後検証が失敗
   した場合は safety copy へロールバックする。新規 test 関数は追加しない。
