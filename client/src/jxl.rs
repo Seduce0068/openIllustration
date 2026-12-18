@@ -10,6 +10,12 @@ use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, ImageData};
 /// クライアント側では重複チェックせず、デコード前後の寸法のみを検証する。
 const MAX_DIMENSION: u32 = 8000;
 const MAX_PIXELS: u64 = 60_000_000;
+const MAX_JXL_INPUT_BYTES: usize = 10 * 1024 * 1024;
+const MAX_CHANNELS: usize = 16;
+
+fn input_size_allowed(len: usize) -> bool {
+    len > 0 && len <= MAX_JXL_INPUT_BYTES
+}
 
 /// デコード前に寸法が安全かを判定する（WASM 非依存・テスト可能）。
 fn dimensions_allowed(width: u64, height: u64) -> bool {
@@ -20,16 +26,30 @@ fn dimensions_allowed(width: u64, height: u64) -> bool {
         && width.saturating_mul(height) <= MAX_PIXELS
 }
 
-/// デコーダが返すチャンネル数が変換可能か（0 は不可）。
+/// デコーダが返すチャンネル数が変換可能か（0 および過大チャンネル数を拒否）。
 fn channels_supported(channels: usize) -> bool {
-    channels > 0
+    (1..=MAX_CHANNELS).contains(&channels)
+}
+
+fn rgba_buffer_len(width: usize, height: usize) -> Option<usize> {
+    width.checked_mul(height)?.checked_mul(4)
+}
+
+fn pixel_sample_offset(x: usize, y: usize, width: usize, channels: usize) -> Option<usize> {
+    y.checked_mul(width)?.checked_add(x)?.checked_mul(channels)
 }
 
 /// インターリーブされたサンプルを RGBA に変換する。
 /// channels=1 はグレー、2 はグレー＋アルファ、3 は RGB、4 以上は RGBA として扱う。
 fn sample_to_rgba(buf: &[f32], offset: usize, channels: usize) -> [u8; 4] {
     let to_u8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0) as u8;
-    let at = |i: usize| buf.get(offset + i).copied().unwrap_or(0.0);
+    let at = |i: usize| {
+        offset
+            .checked_add(i)
+            .and_then(|idx| buf.get(idx))
+            .copied()
+            .unwrap_or(0.0)
+    };
     match channels {
         1 => {
             let g = to_u8(at(0));
@@ -120,15 +140,43 @@ mod tests {
         // NaN / ±inf は saturating cast により 0 として扱われる（機微情報は出さない）。
         let nonfinite = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.5];
         assert_eq!(sample_to_rgba(&nonfinite, 0, 4), [0, 255, 0, 127]);
-        // channels=0 はサポート外（decode 側で拒否する）。
+        // channels=0 および上限超過はサポート外（decode 側で拒否する）。
         assert!(!channels_supported(0));
         assert!(channels_supported(1));
         assert!(channels_supported(5));
+        assert!(channels_supported(MAX_CHANNELS));
+        assert!(!channels_supported(MAX_CHANNELS + 1));
+        // offset オーバーフロー境界でもパニックせず 0 で埋める。
+        assert_eq!(sample_to_rgba(&rgba, usize::MAX, 4), [0, 0, 0, 0]);
+        assert_eq!(sample_to_rgba(&rgba, usize::MAX - 1, 4), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn jxl_input_and_checked_arithmetic_bounds() {
+        assert!(!input_size_allowed(0));
+        assert!(input_size_allowed(1));
+        assert!(input_size_allowed(MAX_JXL_INPUT_BYTES));
+        assert!(!input_size_allowed(MAX_JXL_INPUT_BYTES + 1));
+
+        assert_eq!(rgba_buffer_len(10, 20), Some(800));
+        assert_eq!(rgba_buffer_len(usize::MAX, 2), None);
+        assert_eq!(rgba_buffer_len(usize::MAX / 2, 1), None);
+
+        assert_eq!(pixel_sample_offset(3, 2, 10, 4), Some(92));
+        assert_eq!(pixel_sample_offset(0, usize::MAX, 2, 4), None);
+        assert_eq!(pixel_sample_offset(1, 0, 1, usize::MAX), Some(usize::MAX));
+        assert_eq!(pixel_sample_offset(2, 0, 1, usize::MAX), None);
     }
 }
 
 #[wasm_bindgen]
 pub fn decode_jxl_to_canvas(jxl_data: &[u8], canvas: HtmlCanvasElement) -> Result<(), JsValue> {
+    if !input_size_allowed(jxl_data.len()) {
+        return Err(JsValue::from_str(
+            "JXL input size is empty or exceeds the allowed limit",
+        ));
+    }
+
     let context = canvas
         .get_context("2d")?
         .ok_or_else(|| JsValue::from_str("Failed to get 2d context"))?
@@ -155,9 +203,9 @@ pub fn decode_jxl_to_canvas(jxl_data: &[u8], canvas: HtmlCanvasElement) -> Resul
     let height = fb.height();
     let channels = fb.channels();
 
-    // channels=0 は透明黒として VERIFIED を通過し得るため明示拒否する。
+    // channels=0 や過大チャンネル数は明示拒否する。
     if !channels_supported(channels) {
-        return Err(JsValue::from_str("JXL has no image channels"));
+        return Err(JsValue::from_str("JXL channel count is not supported"));
     }
 
     // レンダ結果も再検証（ヘッダーと異なる寸法が返された場合の防御）。
@@ -167,19 +215,23 @@ pub fn decode_jxl_to_canvas(jxl_data: &[u8], canvas: HtmlCanvasElement) -> Resul
         ));
     }
 
-    canvas.set_width(width as u32);
-    canvas.set_height(height as u32);
-
-    // 上限内であることを確認済みなので usize 計算でもオーバーフローしない。
-    let mut rgba = Vec::with_capacity(width * height * 4);
+    let byte_len = rgba_buffer_len(width, height)
+        .ok_or_else(|| JsValue::from_str("JXL RGBA buffer size overflow"))?;
+    let mut rgba = Vec::new();
+    rgba.try_reserve_exact(byte_len)
+        .map_err(|_| JsValue::from_str("JXL RGBA buffer allocation failed"))?;
     let buf = fb.buf();
 
     for y in 0..height {
         for x in 0..width {
-            let offset = (y * width + x) * channels;
+            let offset = pixel_sample_offset(x, y, width, channels)
+                .ok_or_else(|| JsValue::from_str("JXL pixel offset overflow"))?;
             rgba.extend_from_slice(&sample_to_rgba(buf, offset, channels));
         }
     }
+
+    canvas.set_width(width as u32);
+    canvas.set_height(height as u32);
 
     let image_data = ImageData::new_with_u8_clamped_array_and_sh(
         wasm_bindgen::Clamped(&rgba),

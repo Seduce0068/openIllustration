@@ -5,9 +5,10 @@ use rsa::sha2::Sha256;
 use serde::Deserialize;
 use x509_parser::{prelude::*, public_key::PublicKey};
 
-/// JPKI リーフに許す RSA 公開鍵の最小鍵長（ビット）。
-/// JWT の署名鍵と同様、NIST SP 800-57 の 112 bit 強度を満たす 2048 bit を下限とする。
+/// JPKI リーフに許す RSA 公開鍵の鍵長範囲（ビット）。
+/// 下限は NIST SP 800-57 の 112 bit 強度を満たす 2048 bit、上限は DoS 防止のため 8192 bit とする。
 const JPKI_RSA_MIN_KEY_BITS: usize = 2048;
+const JPKI_RSA_MAX_KEY_BITS: usize = 8192;
 
 /// 提示トークン（JSON envelope 全体）の受付上限。64 KiB 超は解析前に拒否する。
 const MAX_PRESENTATION_TOKEN_LEN: usize = 64 * 1024;
@@ -17,10 +18,12 @@ const MAX_CERT_ENVELOPE_LEN: usize = 64 * 1024;
 const MAX_CERT_DER_LEN: usize = 16 * 1024;
 
 /// 解析済み公開鍵が JPKI の鍵ポリシーを満たすかを判定する。
-/// 非 RSA（EC / DSA 等）と RSA 2048 bit 未満は拒否する。
+/// 非 RSA（EC / DSA 等）と RSA 2048 bit 未満または 8192 bit 超は拒否する。
 fn public_key_meets_policy(key: &PublicKey<'_>) -> bool {
     match key {
-        PublicKey::RSA(rsa) => rsa.key_size() >= JPKI_RSA_MIN_KEY_BITS,
+        PublicKey::RSA(rsa) => {
+            (JPKI_RSA_MIN_KEY_BITS..=JPKI_RSA_MAX_KEY_BITS).contains(&rsa.key_size())
+        }
         _ => false,
     }
 }
@@ -86,8 +89,14 @@ fn ensure_cert_der_len(der: Vec<u8>) -> Result<Vec<u8>, AppError> {
 }
 
 fn extract_subject_public_key(cert_der: &[u8]) -> Result<Vec<u8>, AppError> {
-    let (_, cert) = X509Certificate::from_der(cert_der)
+    let (rem, cert) = X509Certificate::from_der(cert_der)
         .map_err(|e| AppError::Unauthorized(format!("X.509 parse failed: {e}")))?;
+
+    if !rem.is_empty() {
+        return Err(AppError::Unauthorized(
+            "X.509 certificate has trailing bytes".into(),
+        ));
+    }
 
     if !cert.validity().is_valid() {
         return Err(AppError::Unauthorized(
@@ -335,18 +344,50 @@ mod tests {
         // DER INTEGER の最上位ビットが 1 の場合、先頭に 0x00 が付く。
         // key_size() はその先頭バイトを除いた長さ * 8 を返す。
         let modulus_2048 = [vec![0u8], vec![0x80; 256]].concat();
+        let modulus_4096 = [vec![0u8], vec![0x80; 512]].concat();
         let modulus_1024 = [vec![0u8], vec![0x80; 128]].concat();
+        let modulus_16384 = [vec![0u8], vec![0x80; 2048]].concat();
         let strong = PublicKey::RSA(RSAPublicKey {
             modulus: &modulus_2048,
+            exponent: &exponent,
+        });
+        let strong_4096 = PublicKey::RSA(RSAPublicKey {
+            modulus: &modulus_4096,
             exponent: &exponent,
         });
         let weak = PublicKey::RSA(RSAPublicKey {
             modulus: &modulus_1024,
             exponent: &exponent,
         });
+        let oversized = PublicKey::RSA(RSAPublicKey {
+            modulus: &modulus_16384,
+            exponent: &exponent,
+        });
         assert!(public_key_meets_policy(&strong));
+        assert!(public_key_meets_policy(&strong_4096));
         assert!(!public_key_meets_policy(&weak));
+        assert!(!public_key_meets_policy(&oversized));
         assert!(!public_key_meets_policy(&PublicKey::Unknown(&[])));
+    }
+
+    #[test]
+    fn rejects_certificate_der_with_trailing_bytes() {
+        use rcgen::{CertifiedIssuer, IsCa};
+
+        let ca_key = rsa_signing_key();
+        let mut ca_params = named_params("jpki-test-trailing-ca");
+        ca_params.is_ca = IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let ca = CertifiedIssuer::self_signed(ca_params, ca_key).unwrap();
+
+        let leaf_key = rsa_signing_key();
+        let leaf = named_params("jpki-test-trailing-leaf")
+            .signed_by(&leaf_key, &ca)
+            .unwrap();
+        let mut der_with_trailing = leaf.der().as_ref().to_vec();
+        der_with_trailing.push(0x00);
+        let b64 = base64::engine::general_purpose::STANDARD.encode(der_with_trailing);
+        let err = verify_presentation(&b64, None, false).unwrap_err();
+        assert_unauthorized_contains(err, "trailing bytes");
     }
 
     fn assert_unauthorized_contains(err: AppError, needle: &str) {

@@ -2,11 +2,13 @@ use anyhow::{Context, anyhow};
 use common::instance_lock::{instance_lock_owner_alive, parse_instance_lock};
 use libsql::Builder;
 use server::cli_args;
+use std::io::Read;
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+const MAX_INSTANCE_LOCK_BYTES: u64 = 256;
 static ROLLBACK_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Default)]
@@ -113,8 +115,30 @@ fn ensure_no_sidecars(path: &Path, side: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// backup パスの存在と種別を `symlink_metadata` で fail-closed に確認する。
+/// シンボリックリンク・FIFO・ディレクトリ等の非通常ファイルは拒否する。
+fn check_backup_entry(backup: &Path) -> anyhow::Result<()> {
+    match std::fs::symlink_metadata(backup) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Err(anyhow!("backup file does not exist: {}", backup.display()))
+        }
+        Err(error) => {
+            Err(error).with_context(|| format!("cannot inspect backup path: {}", backup.display()))
+        }
+        Ok(metadata) if metadata.file_type().is_symlink() => Err(anyhow!(
+            "backup must not be a symlink: {}",
+            backup.display()
+        )),
+        Ok(metadata) if !metadata.file_type().is_file() => Err(anyhow!(
+            "backup must be a regular file: {}",
+            backup.display()
+        )),
+        Ok(_) => Ok(()),
+    }
+}
+
 /// target パスの存在と種別を `symlink_metadata` で fail-closed に確認する。
-/// シンボリックリンク（壊れたリンクを含む）は上書き・追従を防ぐため拒否する。
+/// シンボリックリンク（壊れたリンクを含む）や非通常ファイル（ディレクトリ・FIFO 等）は拒否する。
 fn check_target_entry(target: &Path) -> anyhow::Result<bool> {
     match std::fs::symlink_metadata(target) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -125,8 +149,54 @@ fn check_target_entry(target: &Path) -> anyhow::Result<bool> {
             "target must not be a symlink: {}",
             target.display()
         )),
+        Ok(metadata) if !metadata.file_type().is_file() => Err(anyhow!(
+            "target must be a regular file: {}",
+            target.display()
+        )),
         Ok(_) => Ok(true),
     }
+}
+
+fn read_instance_lock_bounded(lock: &Path, side: &str) -> anyhow::Result<Option<String>> {
+    let lock_display = lock.display();
+    let sym_meta = match std::fs::symlink_metadata(lock) {
+        Ok(md) => md,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("cannot inspect {side} instance lock: {lock_display}"));
+        }
+    };
+    if sym_meta.file_type().is_symlink() || !sym_meta.file_type().is_file() {
+        anyhow::bail!("{side} instance lock must be a regular file: {lock_display}");
+    }
+    let file = std::fs::File::open(lock)
+        .with_context(|| format!("cannot read {side} instance lock: {lock_display}"))?;
+    let fd_meta = file
+        .metadata()
+        .with_context(|| format!("cannot stat {side} instance lock: {lock_display}"))?;
+    if !fd_meta.file_type().is_file() {
+        anyhow::bail!("{side} instance lock is not a regular file: {lock_display}");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if sym_meta.dev() != fd_meta.dev() || sym_meta.ino() != fd_meta.ino() {
+            anyhow::bail!("{side} instance lock changed while opening: {lock_display}");
+        }
+    }
+    let mut buf = Vec::new();
+    file.take(MAX_INSTANCE_LOCK_BYTES + 1)
+        .read_to_end(&mut buf)
+        .with_context(|| format!("cannot read {side} instance lock: {lock_display}"))?;
+    if buf.len() as u64 > MAX_INSTANCE_LOCK_BYTES {
+        anyhow::bail!(
+            "{side} instance lock exceeds maximum size of {MAX_INSTANCE_LOCK_BYTES} bytes: {lock_display}"
+        );
+    }
+    let contents = String::from_utf8(buf)
+        .with_context(|| format!("{side} instance lock is not valid UTF-8: {lock_display}"))?;
+    Ok(Some(contents))
 }
 
 /// `<db>.instance.lock` が生存中のサーバーに保持されていないか検査する。
@@ -135,16 +205,9 @@ fn check_target_entry(target: &Path) -> anyhow::Result<bool> {
 fn ensure_no_live_instance(db_path: &Path, side: &str) -> anyhow::Result<()> {
     let lock = sidecar_of(db_path, ".instance.lock");
     let lock_display = lock.display();
-    match std::fs::symlink_metadata(&lock) {
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => {
-            return Err(error)
-                .with_context(|| format!("cannot inspect {side} instance lock: {lock_display}"));
-        }
-    }
-    let contents = std::fs::read_to_string(&lock)
-        .with_context(|| format!("cannot read {side} instance lock: {lock_display}"))?;
+    let Some(contents) = read_instance_lock_bounded(&lock, side)? else {
+        return Ok(());
+    };
     let (pid, starttime) = parse_instance_lock(&contents);
     // PID が読めない壊れ内容は所有者を識別できないため、stale とみなさず拒否する
     // （サーバー起動側と同じ fail-closed 契約）。
@@ -217,12 +280,39 @@ async fn validate_backup(path: &Path) -> anyhow::Result<(i64, i64)> {
 /// で umask に依存せず所有者のみ読み書きできる権限に固定する。生成後に
 /// chmod する隙間を作らないため、OpenOptions の時点で権限を指定する。
 fn create_safety_copy(src: &Path, dst: &Path, label: &str) -> anyhow::Result<()> {
+    let sym_meta = std::fs::symlink_metadata(src)
+        .with_context(|| format!("failed to inspect source for {label}: {}", src.display()))?;
+    if sym_meta.file_type().is_symlink() || !sym_meta.file_type().is_file() {
+        return Err(anyhow!(
+            "source for {label} must be a regular file: {}",
+            src.display()
+        ));
+    }
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
     opts.mode(0o600);
     let mut source = std::fs::File::open(src)
         .with_context(|| format!("failed to open source for {label}: {}", src.display()))?;
+    let fd_meta = source
+        .metadata()
+        .with_context(|| format!("failed to stat source for {label}: {}", src.display()))?;
+    if !fd_meta.file_type().is_file() {
+        return Err(anyhow!(
+            "source for {label} is not a regular file: {}",
+            src.display()
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if sym_meta.dev() != fd_meta.dev() || sym_meta.ino() != fd_meta.ino() {
+            return Err(anyhow!(
+                "source for {label} changed while opening: {}",
+                src.display()
+            ));
+        }
+    }
     let mut dest = opts
         .open(dst)
         .with_context(|| format!("failed to create {label}: {}", dst.display()))?;
@@ -353,9 +443,7 @@ async fn main() -> anyhow::Result<()> {
     let backup = PathBuf::from(args.backup.expect("validated by validate_args"));
     let target = PathBuf::from(args.target.expect("validated by validate_args"));
 
-    if !backup.exists() {
-        return Err(anyhow!("backup file does not exist: {}", backup.display()));
-    }
+    check_backup_entry(&backup)?;
     // validate_backup の前に検査する。libsql が WAL を checkpoint して
     // サイドカーを消す前に、元の状態を確認するため。生存中の instance lock
     // もここで拒否する（backup_db と同じ PID + starttime 判定）。
@@ -964,5 +1052,42 @@ mod tests {
             message.contains("safety copy was restored successfully"),
             "{message}"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn backup_entry_and_lock_reject_symlinks_and_non_regular_files() {
+        let dir = TempDir::new();
+        let regular = dir.path("backup.db");
+        std::fs::write(&regular, b"db").expect("write regular");
+        assert!(check_backup_entry(&regular).is_ok());
+
+        let link = dir.path("link.db");
+        std::os::unix::fs::symlink(&regular, &link).expect("create symlink");
+        let err = check_backup_entry(&link).expect_err("symlink backup must be rejected");
+        assert!(err.to_string().contains("symlink"), "{err:#}");
+
+        let sub = dir.path("subdir");
+        std::fs::create_dir(&sub).expect("create subdir");
+        assert!(check_backup_entry(&sub).is_err());
+        assert!(check_target_entry(&sub).is_err());
+
+        let target = dir.path("target.db");
+        std::os::unix::fs::symlink(&regular, sidecar_of(&target, ".instance.lock"))
+            .expect("create symlink lock");
+        let err = ensure_restore_is_safe(&regular, &target)
+            .expect_err("symlink instance lock must be rejected");
+        assert!(err.to_string().contains("regular file"), "{err:#}");
+    }
+
+    #[test]
+    fn oversized_instance_lock_is_rejected() {
+        let dir = TempDir::new();
+        let backup = dir.path("backup.db");
+        let target = dir.path("target.db");
+        write_lock(&target, &"1".repeat(300));
+        let err = ensure_restore_is_safe(&backup, &target)
+            .expect_err("oversized instance lock must be rejected");
+        assert!(err.to_string().contains("exceeds maximum size"), "{err:#}");
     }
 }

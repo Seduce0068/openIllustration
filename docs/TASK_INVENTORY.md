@@ -33,7 +33,7 @@ status: current
   - [対応済み] 監査CLI硬化: `sign_audit_export` が鍵 PEM の権限
     （owner-only 0600/0400、親ディレクトリ group/other 書き込み拒否・0700 推奨）、
     `DATABASE_TOKEN` 環境変数限定（`--database-token` は拒否）、出力 `create_new` による
-    上書き拒否を実装。bin 内に17テスト（鍵権限・トークン・上書き拒否10件＋include_reasons本番ガード2件＋DB接続先必須化5件）を追加済み（AUDIT-02、
+    上書き拒否を実装。bin 内に18テスト（鍵権限・トークン・上書き拒否10件＋include_reasons本番ガード2件＋DB接続先必須化5件＋鍵サイズ/通常ファイル検証1件）を追加済み（AUDIT-02、
     [OPERATIONAL_POLICY.md](OPERATIONAL_POLICY.md), [AUDIT_EXPORT_RUNBOOK.md](AUDIT_EXPORT_RUNBOOK.md)）。
   - [対応済み] DB 接続3 CLI の接続先必須化（R2-DBURL）: `backup_db` / `sign_audit_export` /
     `verify_audit_log` から暗黙の `file:local.db` 既定を撤廃し、純粋関数
@@ -60,7 +60,7 @@ status: current
   - [対応済み] `verify_backup` の契約明文化: `--database-token` は argv で拒否
     （値もエコーしない、`DATABASE_TOKEN` 環境変数のみ。 `sign_audit_export` と同じ契約）、
     `-wal` / `-shm` / `-journal` サイドカーは DB オープン前に fail-closed で拒否。
-    `server/src/bin/verify_backup.rs` に20テストを追加（CLI-03、
+    `server/src/bin/verify_backup.rs` に21テストを追加（CLI-03、
     [BACKUP_RESTORE_RUNBOOK.md](BACKUP_RESTORE_RUNBOOK.md)）。
     今回の追加は全てサーバー側 bin テストであり、E2E 定義数は当時59件のまま変更しない（現在69件）。
   - [対応済み] SSRF リダイレクト無効化: 本番・テスト共通の HTTP クライアント
@@ -353,13 +353,13 @@ status: current
   権限を検査し、owner-only（0600/0400）を要求、親ディレクトリの group/other 書き込みを拒否
   （0700 以外は警告）。リモート libSQL トークンは `DATABASE_TOKEN` 環境変数からのみ読み、
   `--database-token` はエラー。出力は `OpenOptions::create_new(true)` で原子的に生成し
-  既存ファイルの上書きを拒否（TOCTOU 対策）。bin 内に17テスト（鍵権限・トークン・上書き拒否10件＋include_reasons本番ガード2件＋DB接続先必須化5件）を追加済みで、手動確認手順を
+  既存ファイルの上書きを拒否（TOCTOU 対策）。bin 内に18テスト（鍵権限・トークン・上書き拒否10件＋include_reasons本番ガード2件＋DB接続先必須化5件＋鍵サイズ/通常ファイル検証1件）を追加済みで、手動確認手順を
   [AUDIT_EXPORT_RUNBOOK.md](AUDIT_EXPORT_RUNBOOK.md) に記載（AUDIT-02）。
 - [対応済み] **`verify_audit_export` の `--expect-root` と純粋関数化**:
   `verify_audit_export --snapshot PATH --public-key PATH [--expect-root HEX]` で記録済み
   Merkle root と大小文字非区別で照合し、不一致は `audit root mismatch` で拒否。
   `VerificationOutcome` / `verify_export` は I/O と `process::exit` を持たない。
-  `server/src/bin/verify_audit_export.rs` に20テスト（当初17件＋オプション値境界・ヘルプ不変テスト等）（有効 v3 / 改ざん entry・root・署名 /
+  `server/src/bin/verify_audit_export.rs` に21テスト（当初17件＋オプション値境界・ヘルプ不変・I/O境界テスト等）（有効 v3 / 改ざん entry・root・署名 /
   version 1・2 拒否 / expect-root 不一致 / マスク出力）を追加（CLI-02、
   [TEST_SPECIFICATION.md](TEST_SPECIFICATION.md)）。
 - [対応済み] 監査エクスポートの公開範囲: `reason`/`details` を既定でマスクし、`--include-reasons` オプトインで本文を含める。マスク後の文字列が署名対象（
@@ -495,7 +495,7 @@ status: current
   `--database-token` は受け付けず値もエコーしない（`DATABASE_TOKEN` 環境変数のみ、
   `sign_audit_export` と同じ契約）。`-wal` / `-shm` / `-journal` は DB オープン前に拒否。
   `parse_args_from` / `decide_output` / `ensure_no_sidecars` / `verify_backup_at` を境界化し、
-  `server/src/bin/verify_backup.rs` に20テストを追加（CLI-03、
+  `server/src/bin/verify_backup.rs` に21テストを追加（CLI-03、
   [BACKUP_RESTORE_RUNBOOK.md](BACKUP_RESTORE_RUNBOOK.md)）。
 - [対応済み] `backup_db` の取得後検証に `_migrations` 台帳チェックを追加（旧実装はコメントで保証を謳いながら未検証）。`backup_ok ... migrations=9` を実出力で確認。
 - [対応済み] スケジューラ設定例: `deploy/openillustration-backup.{service,timer,cron}` を追加。`backup-rotate.sh` は `BIN_DIR`
