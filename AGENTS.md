@@ -17,6 +17,20 @@ generated:
 フロントエンドは Leptos CSR。指定マイナアプリ/JPKI 認証と JPYC 決済が
 本番要件で、現行のモック認証は開発専用。
 
+## プロジェクト構成
+
+- `Cargo.toml`: Rust ワークスペース（`common` / `server` / `client`、`resolver = "3"`、
+  `rust-version = "1.88"`）。
+- `server/`: Axum バックエンドおよび運用バイナリ（`doctor`、`verify_backup`、
+  `restore_db` 等）。
+- `client/`: Leptos CSR フロントエンド（`wasm32-unknown-unknown` ターゲット）。
+- `common/`: `server` / `client` 共有型・チェックサム処理。
+- `e2e/`: Playwright E2E テストと `e2e/ci-e2e.sh`（`trunk build` を含む）。
+- `scripts/`: バックアップ・配布・環境診断・ドキュメント整合スクリプト
+  （`test-doc-numbers.sh` 等）。
+- `deploy/`: systemd unit / timer / `/etc/cron.d` テンプレート。
+- `docs/`: 設計書・ADR・Runbook・棚卸し（`docs/TASK_INVENTORY.md` 等）。
+
 ## グローバル設定との関係
 
 - 共通規約はグローバル `~/.agents/AGENTS.md` を継承する。
@@ -39,19 +53,26 @@ generated:
 - 模擬支援 API は 501 で無効。JPYC 送金検証の実装まで支援・有償サービスを
   提供しない。
 - DB 内ハッシュ連鎖は第三者検証可能な監査ではない。監査要件として扱わない。
+- Markdown は `.markdownlint-cli2.jsonc`（行長 120 文字、OKF frontmatter）と
+  `scripts/test-doc-numbers.sh` に準拠する。
 
 ## 検証
 
-ローカルでは fmt / clippy / test / wasm ビルドを実行する。E2E は CI の
-`bash e2e/ci-e2e.sh` で実行する。
+ローカルでは fmt / clippy / test / wasm ビルドおよびドキュメント・依存ゲートを
+実行する。E2E は CI の `bash e2e/ci-e2e.sh` で実行する。
 
 ```bash
 cargo fmt --check
-cargo clippy --all-targets -- -D warnings -A clippy::module-inception -D clippy::undocumented_unsafe_blocks
-cargo test
+cargo clippy --all-targets --locked -- -D warnings -A clippy::module-inception -D clippy::undocumented_unsafe_blocks
+cargo test --locked
 cargo build -p client --target wasm32-unknown-unknown --locked
+cargo deny check licenses && cargo deny check advisories && cargo deny check bans sources
+npx --no-install markdownlint-cli2 "docs/**/*.md" ".amazonq/rules/**/*.md" "todo.md" "README.md" "index.md"
+bash scripts/test-doc-numbers.sh
 # デプロイ前ゲート: 本番相当の環境変数を注入して実行（秘密値は秘密管理基盤から）
 cargo run -p server --bin doctor -- --strict
 ```
 
-CI は `Seduce0068/workflows/rust-gates.yml@v1` に委譲している。
+CI は `.github/workflows/ci.yml` から SHA 固定の
+`Seduce0068/workflows` `rust-gates.yml`（`locked: true`、`timeout_minutes: 30`）へ
+委譲している。
