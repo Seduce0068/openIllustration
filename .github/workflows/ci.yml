@@ -30,7 +30,7 @@ permissions:
 
 jobs:
   gates:
-    uses: Seduce0068/workflows/.github/workflows/rust-gates.yml@06b247536d0d939483657498d53da9086fb9525f # main
+    uses: Seduce0068/workflows/.github/workflows/rust-gates.yml@901d54792c2d542e1dcc4f91bd2afbe4293892a8 # main
     with:
       locked: true
       timeout_minutes: 30
@@ -126,6 +126,7 @@ jobs:
           (cd "$bl_tmp" && printf '%s  %s\n' "$bl_sha" "$bl_asset" | sha256sum -c -)
           tar -xzf "${bl_tmp}/${bl_asset}" -C "$bl_tmp" betterleaks
           cp "${bl_tmp}/betterleaks" "$betterleaks_bin"
+          rm -rf "$bl_tmp"
           (cd "$tool_cache_dir" && sha256sum "$(basename "$betterleaks_bin")" > "$(basename "$betterleaks_sum")")
         fi
         # キャッシュヒット／ミスを問わず固定版 --version を確認する（ADR-0013 P3）。
