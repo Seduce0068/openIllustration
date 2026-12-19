@@ -4,6 +4,7 @@
 filter = '''
 (
   filter.contains(attributes["path"], "server/src/tests.rs")
+  || filter.contains(attributes["path"], "server/src/tests/")
   || filter.contains(attributes["path"], "todo.md")
 ) && filter.containsAny(finding["match"], ["example.com", "REDACTED"])
 '''
