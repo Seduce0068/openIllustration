@@ -382,10 +382,35 @@ pub const AUDIT_ROOT_MISMATCH: &str = "audit root mismatch (expected and compute
 /// 現在サポートする監査エクスポート形式のバージョン。
 pub const AUDIT_SNAPSHOT_VERSION: u32 = 3;
 
+/// 監査スナップショットの署名アルゴリズム識別子（PQC 移行に向けた暗号アジリティ用）。
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AuditSignatureAlgorithm {
+    /// 既存の RSA PKCS#1 v1.5 + SHA-256（後方互換デフォルト）。
+    #[default]
+    #[serde(rename = "RS256")]
+    RsaPkcs1v15Sha256,
+    /// NIST FIPS 204 / RFC 9964 ML-DSA-65（フェーズ 2 予約識別子、署名・検証は未有効化）。
+    #[serde(rename = "ML-DSA-65")]
+    MlDsa65,
+}
+
+impl AuditSignatureAlgorithm {
+    /// ワイヤ形式およびドメイン分離プレフィックスに使う正規アルゴリズム名。
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::RsaPkcs1v15Sha256 => "RS256",
+            Self::MlDsa65 => "ML-DSA-65",
+        }
+    }
+}
+
 /// 署名付き監査スナップショット。第三者は公開鍵だけで検証できる。
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct SignedAuditSnapshot {
     pub version: u32,
+    /// 署名アルゴリズム。旧 v3 JSON にフィールドが無い場合は `RS256` とみなす。
+    #[serde(default)]
+    pub signature_algorithm: AuditSignatureAlgorithm,
     /// reason/details をマスクしたエクスポートか。
     /// true の場合は entry_hash の再計算をスキップする（元の理由がスナップショットに無いため）。
     /// 署名が entry_hash 列全体を保護し、連鎖・連番・Merkle root も検証される。
@@ -602,21 +627,38 @@ impl SignedAuditSnapshot {
             serde_json::to_string(&self.entries).expect("serializing audit entries cannot fail");
         let governance_json = serde_json::to_string(&self.governance_entries)
             .expect("serializing governance entries cannot fail");
-        // 後方互換: reasons_masked=false の既存 v3 スナップショットは旧形式の
-        // 署名対象を維持する。true（マスク版）のときだけフラグを含め、
-        // フラグ改ざん（true→false）も署名検証で検出できるようにする。
-        if self.reasons_masked {
-            format!(
-                "OPENILLUSTRATION_AUDIT_EXPORT_V3\0{}\0masked\0{}\0{}\0{}",
-                self.version, entries_json, governance_json, self.merkle_root
-            )
-            .into_bytes()
+        // 後方互換: 既存 RS256 の v3 スナップショットは旧形式の署名対象を維持する。
+        // 非レガシー（ML-DSA-65 等の将来アルゴリズム）は `alg=<name>` をプレフィックスに
+        // 含めてドメイン分離し、アルゴリズム差し替え攻撃（downgrade/substitution）を防ぐ。
+        if self.signature_algorithm == AuditSignatureAlgorithm::RsaPkcs1v15Sha256 {
+            if self.reasons_masked {
+                format!(
+                    "OPENILLUSTRATION_AUDIT_EXPORT_V3\0{}\0masked\0{}\0{}\0{}",
+                    self.version, entries_json, governance_json, self.merkle_root
+                )
+                .into_bytes()
+            } else {
+                format!(
+                    "OPENILLUSTRATION_AUDIT_EXPORT_V3\0{}\0{}\0{}\0{}",
+                    self.version, entries_json, governance_json, self.merkle_root
+                )
+                .into_bytes()
+            }
         } else {
-            format!(
-                "OPENILLUSTRATION_AUDIT_EXPORT_V3\0{}\0{}\0{}\0{}",
-                self.version, entries_json, governance_json, self.merkle_root
-            )
-            .into_bytes()
+            let alg = self.signature_algorithm.as_str();
+            if self.reasons_masked {
+                format!(
+                    "OPENILLUSTRATION_AUDIT_EXPORT_V3\0alg={}\0{}\0masked\0{}\0{}\0{}",
+                    alg, self.version, entries_json, governance_json, self.merkle_root
+                )
+                .into_bytes()
+            } else {
+                format!(
+                    "OPENILLUSTRATION_AUDIT_EXPORT_V3\0alg={}\0{}\0{}\0{}\0{}",
+                    alg, self.version, entries_json, governance_json, self.merkle_root
+                )
+                .into_bytes()
+            }
         }
     }
 
@@ -709,15 +751,23 @@ pub fn sign_audit_snapshot(
             }
         }
     }
-    let key = PrivateKey::from_pkcs8_pem(private_key_pem)
-        .map_err(|e| ForensicError::Crypto(format!("Invalid private key: {e}")))?;
-    let signing_key = rsa::pkcs1v15::SigningKey::<RsaSha256>::new(key);
-    use rsa::signature::{SignatureEncoding, Signer};
-    let signature = signing_key.sign(&snapshot.signature_payload());
-    Ok(base64::Engine::encode(
-        &base64::engine::general_purpose::STANDARD,
-        signature.to_bytes(),
-    ))
+    match snapshot.signature_algorithm {
+        AuditSignatureAlgorithm::RsaPkcs1v15Sha256 => {
+            let key = PrivateKey::from_pkcs8_pem(private_key_pem)
+                .map_err(|e| ForensicError::Crypto(format!("Invalid private key: {e}")))?;
+            let signing_key = rsa::pkcs1v15::SigningKey::<RsaSha256>::new(key);
+            use rsa::signature::{SignatureEncoding, Signer};
+            let signature = signing_key.sign(&snapshot.signature_payload());
+            Ok(base64::Engine::encode(
+                &base64::engine::general_purpose::STANDARD,
+                signature.to_bytes(),
+            ))
+        }
+        AuditSignatureAlgorithm::MlDsa65 => Err(ForensicError::InvalidSignature(format!(
+            "unsupported signature algorithm: {} (not yet enabled)",
+            snapshot.signature_algorithm.as_str()
+        ))),
+    }
 }
 
 /// 公開鍵 DER でスナップショット署名を検証する。
@@ -733,13 +783,21 @@ pub fn verify_audit_snapshot(
             snapshot.version
         )));
     }
-    let signature = base64::Engine::decode(
-        &base64::engine::general_purpose::STANDARD,
-        &snapshot.signature,
-    )
-    .map_err(|e| ForensicError::InvalidSignature(format!("Invalid base64: {e}")))?;
-    verify_rsa_signature(public_key_der, &snapshot.signature_payload(), &signature)?;
-    snapshot.verify_chain()
+    match snapshot.signature_algorithm {
+        AuditSignatureAlgorithm::RsaPkcs1v15Sha256 => {
+            let signature = base64::Engine::decode(
+                &base64::engine::general_purpose::STANDARD,
+                &snapshot.signature,
+            )
+            .map_err(|e| ForensicError::InvalidSignature(format!("Invalid base64: {e}")))?;
+            verify_rsa_signature(public_key_der, &snapshot.signature_payload(), &signature)?;
+            snapshot.verify_chain()
+        }
+        AuditSignatureAlgorithm::MlDsa65 => Err(ForensicError::InvalidSignature(format!(
+            "unsupported signature algorithm: {} (not yet enabled)",
+            snapshot.signature_algorithm.as_str()
+        ))),
+    }
 }
 
 /// PEM 秘密鍵から公開鍵 DER を導出する（配布用）。
@@ -885,6 +943,7 @@ mod tests {
     ) -> SignedAuditSnapshot {
         let mut snapshot = SignedAuditSnapshot {
             version: AUDIT_SNAPSHOT_VERSION,
+            signature_algorithm: AuditSignatureAlgorithm::default(),
             reasons_masked: false,
             entries,
             governance_entries: Vec::new(),
@@ -1035,6 +1094,7 @@ mod tests {
         };
         let mut snapshot = SignedAuditSnapshot {
             version: 3,
+            signature_algorithm: AuditSignatureAlgorithm::default(),
             reasons_masked: false,
             entries: vec![snapshot_entry.clone()],
             governance_entries: vec![governance.clone()],
@@ -1093,6 +1153,7 @@ mod tests {
         // スキップし、署名・連鎖・Merkle root の検証は行う。
         let mut masked = SignedAuditSnapshot {
             version: 3,
+            signature_algorithm: AuditSignatureAlgorithm::default(),
             reasons_masked: true,
             entries: vec![AuditSnapshotEntry {
                 reason: "[redacted:6 bytes]".into(),
@@ -1405,6 +1466,119 @@ mod tests {
         }
     }
 
+    /// 後方互換: `signature_algorithm` フィールドを持たない旧 v3 JSON は
+    /// `RS256` としてデシリアライズされ、既存署名検証が成功する。
+    #[test]
+    fn legacy_snapshot_json_without_signature_algorithm_defaults_to_rs256_and_verifies() {
+        let (private_pem, public_der) = test_key_pair();
+        let entries = build_chained_entries(2);
+        let hashes: Vec<String> = entries
+            .iter()
+            .map(|entry| entry.entry_hash.clone())
+            .collect();
+        let signed = resign(entries, merkle_root_of(&hashes), &private_pem);
+
+        let mut value = serde_json::to_value(&signed).unwrap();
+        assert_eq!(value["signature_algorithm"], "RS256");
+        value.as_object_mut().unwrap().remove("signature_algorithm");
+        let legacy_json = serde_json::to_string(&value).unwrap();
+
+        let parsed: SignedAuditSnapshot = serde_json::from_str(&legacy_json).unwrap();
+        assert_eq!(
+            parsed.signature_algorithm,
+            AuditSignatureAlgorithm::RsaPkcs1v15Sha256
+        );
+        assert!(verify_audit_snapshot(&parsed, &public_der).is_ok());
+    }
+
+    /// フェーズ 2 予約アルゴリズム `ML-DSA-65` は署名・検証ともに fail-closed で拒否される。
+    #[test]
+    fn snapshot_signature_algorithm_ml_dsa_65_fails_closed_on_sign_and_verify() {
+        let (private_pem, public_der) = test_key_pair();
+        let entries = build_chained_entries(1);
+        let hashes: Vec<String> = entries
+            .iter()
+            .map(|entry| entry.entry_hash.clone())
+            .collect();
+        let mut snapshot = resign(entries, merkle_root_of(&hashes), &private_pem);
+        snapshot.signature_algorithm = AuditSignatureAlgorithm::MlDsa65;
+
+        let sign_err = sign_audit_snapshot(&snapshot, &private_pem)
+            .expect_err("ML-DSA-65 signing must fail closed until enabled");
+        assert!(
+            matches!(&sign_err, ForensicError::InvalidSignature(message)
+                if message.contains("unsupported signature algorithm")
+                    && message.contains("ML-DSA-65")),
+            "expected ML-DSA-65 sign rejection, got {sign_err:?}"
+        );
+
+        let verify_err = verify_audit_snapshot(&snapshot, &public_der)
+            .expect_err("ML-DSA-65 verification must fail closed until enabled");
+        assert!(
+            matches!(&verify_err, ForensicError::InvalidSignature(message)
+                if message.contains("unsupported signature algorithm")
+                    && message.contains("ML-DSA-65")),
+            "expected ML-DSA-65 verify rejection, got {verify_err:?}"
+        );
+    }
+
+    /// 未定義の `signature_algorithm` 文字列は JSON デシリアライズ時に拒否される（fail-closed）。
+    #[test]
+    fn snapshot_json_rejects_unknown_signature_algorithm() {
+        let (private_pem, _) = test_key_pair();
+        let entries = build_chained_entries(1);
+        let hashes: Vec<String> = entries
+            .iter()
+            .map(|entry| entry.entry_hash.clone())
+            .collect();
+        let signed = resign(entries, merkle_root_of(&hashes), &private_pem);
+
+        for unknown in ["NONE", "HS256", "Ed25519", "ML-DSA-87", ""] {
+            let mut value = serde_json::to_value(&signed).unwrap();
+            value["signature_algorithm"] = serde_json::Value::String(unknown.to_string());
+            let raw = serde_json::to_string(&value).unwrap();
+            assert!(
+                serde_json::from_str::<SignedAuditSnapshot>(&raw).is_err(),
+                "unknown signature_algorithm {unknown:?} must be rejected"
+            );
+        }
+    }
+
+    /// 非レガシーアルゴリズムは `signature_payload()` に `alg=<name>` をバインドしてドメイン分離する。
+    #[test]
+    fn signature_payload_domain_separates_non_legacy_algorithms() {
+        let (private_pem, _) = test_key_pair();
+        let entries = build_chained_entries(1);
+        let hashes: Vec<String> = entries
+            .iter()
+            .map(|entry| entry.entry_hash.clone())
+            .collect();
+        let rs256 = resign(entries, merkle_root_of(&hashes), &private_pem);
+
+        let mut ml_dsa = rs256.clone();
+        ml_dsa.signature_algorithm = AuditSignatureAlgorithm::MlDsa65;
+        assert_ne!(rs256.signature_payload(), ml_dsa.signature_payload());
+        assert!(
+            String::from_utf8(ml_dsa.signature_payload())
+                .unwrap()
+                .starts_with("OPENILLUSTRATION_AUDIT_EXPORT_V3\0alg=ML-DSA-65\0")
+        );
+
+        let mut rs256_masked = rs256;
+        rs256_masked.reasons_masked = true;
+        let mut ml_dsa_masked = rs256_masked.clone();
+        ml_dsa_masked.signature_algorithm = AuditSignatureAlgorithm::MlDsa65;
+        assert_ne!(
+            rs256_masked.signature_payload(),
+            ml_dsa_masked.signature_payload()
+        );
+        assert!(
+            String::from_utf8(ml_dsa_masked.signature_payload())
+                .unwrap()
+                .contains("\x00alg=ML-DSA-65\x003\x00masked\x00")
+        );
+    }
+
     /// reasons_masked=true なのに平文 reason が残るスナップショットは署名時に拒否する。
     #[test]
     fn sign_audit_snapshot_rejects_plaintext_reason_when_masked() {
@@ -1416,6 +1590,7 @@ mod tests {
             .collect();
         let mut snapshot = SignedAuditSnapshot {
             version: AUDIT_SNAPSHOT_VERSION,
+            signature_algorithm: AuditSignatureAlgorithm::default(),
             reasons_masked: true,
             entries,
             governance_entries: Vec::new(),

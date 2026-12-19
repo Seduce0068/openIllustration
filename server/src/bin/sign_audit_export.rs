@@ -422,6 +422,7 @@ async fn main() -> anyhow::Result<()> {
 
     let mut snapshot = SignedAuditSnapshot {
         version: common::AUDIT_SNAPSHOT_VERSION,
+        signature_algorithm: common::AuditSignatureAlgorithm::default(),
         reasons_masked: !args.include_reasons,
         entries,
         governance_entries,
