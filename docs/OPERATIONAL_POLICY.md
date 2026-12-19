@@ -740,7 +740,7 @@ generated:
 
 ## 8. CI 静的ゲート
 
-CI は共通ワークフロー `Seduce0068/workflows/rust-gates.yml@v1` の `extra_gates` へ
+CI は共通ワークフロー `Seduce0068/workflows` の `rust-gates.yml`（コミット SHA 固定）の `extra_gates` へ
 シェル静的ゲートを追加する。対象は `scripts/*.sh` と `e2e/*.sh` を glob で明示し、
 `bash -n`（構文検査）、`shellcheck`（静的解析）、`shfmt -l`（未整形ファイルの列挙）の3 command を
 既存ゲートに追加する。既存のゲート行は削除・意味変更せず維持し、
