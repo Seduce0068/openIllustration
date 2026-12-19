@@ -133,9 +133,29 @@ for label in "${e2e_labels[@]}"; do
 done
 assert_numbers_match "e2e breakdown sum" "$e2e_total" "$breakdown_sum"
 
+# 複数ファイルにまたがるパターン一致行数の総和を返す（SC2126 回避・pipefail 安全）。
+count_matches_in_files() {
+	local pattern="$1"
+	shift
+	{ grep -chE "$pattern" "$@" || true; } | awk '{ sum += $1 } END { print sum + 0 }'
+}
+
 # --- 2. doctor チェック数 -------------------------------------------------
+# server/src/bin/doctor/ ディレクトリ分割（存在しない場合は単一ファイルへフォールバック）を
+# 決定論的なソート順で走査する。
+declare -a doctor_rs_files=()
+if [[ -d "server/src/bin/doctor" ]]; then
+	mapfile -t doctor_rs_files < <(find server/src/bin/doctor -type f -name '*.rs' | LC_ALL=C sort)
+elif [[ -f "server/src/bin/doctor.rs" ]]; then
+	doctor_rs_files=("server/src/bin/doctor.rs")
+fi
+
 # コメント行の "results.push" を数えないよう、行頭（空白 + results.push(）に限定する。
-doctor_checks="$(grep -cE '^[[:space:]]*results\.push\(' server/src/bin/doctor.rs || true)"
+if ((${#doctor_rs_files[@]} > 0)); then
+	doctor_checks="$(count_matches_in_files '^[[:space:]]*results\.push\(' "${doctor_rs_files[@]}")"
+else
+	doctor_checks=""
+fi
 doctor_lines="$(grep -rnE --include='*.md' '[0-9]+ check\(s\)' docs || true)"
 if [[ -z "$doctor_lines" ]]; then
 	echo "FAIL doctor check(s): no documented 'N check(s)' line found in docs" >&2
@@ -286,33 +306,45 @@ doc_cli_table_count() {
 	' "$design" || true
 }
 
-# server/src/bin/*.rs の実ファイルを列挙し、basename（.rs を除く）を bin 名へ変換する。
+# server/src/bin/*.rs と server/src/bin/*/main.rs の実体を列挙し、bin 名へ変換する。
 # 既知 7 bin は従来どおり照合し、新規 bin（既知一覧に無いもの）は未知 bin として
 # 既存の unknown bin 分岐を再利用して fail-closed に FAIL させる。
 mapfile -t bin_names < <(
-	for bin_file in server/src/bin/*.rs; do
-		[[ -f "$bin_file" ]] || continue
-		name="${bin_file##*/}"
-		printf '%s\n' "${name%.rs}"
-	done | sort
+	{
+		for bin_file in server/src/bin/*.rs; do
+			[[ -f "$bin_file" ]] || continue
+			name="${bin_file##*/}"
+			printf '%s\n' "${name%.rs}"
+		done
+		for bin_main in server/src/bin/*/main.rs; do
+			[[ -f "$bin_main" ]] || continue
+			dir="${bin_main%/main.rs}"
+			printf '%s\n' "${dir##*/}"
+		done
+	} | sort -u
 )
 
 for bin_name in "${bin_names[@]}"; do
+	bin_files=()
 	case "$bin_name" in
-	backup_db) bin_file="server/src/bin/backup_db.rs" ;;
-	doctor) bin_file="server/src/bin/doctor.rs" ;;
-	restore_db) bin_file="server/src/bin/restore_db.rs" ;;
-	sign_audit_export) bin_file="server/src/bin/sign_audit_export.rs" ;;
-	verify_audit_export) bin_file="server/src/bin/verify_audit_export.rs" ;;
-	verify_audit_log) bin_file="server/src/bin/verify_audit_log.rs" ;;
-	verify_backup) bin_file="server/src/bin/verify_backup.rs" ;;
+	backup_db) bin_files=("server/src/bin/backup_db.rs") ;;
+	doctor) bin_files=("${doctor_rs_files[@]}") ;;
+	restore_db) bin_files=("server/src/bin/restore_db.rs") ;;
+	sign_audit_export) bin_files=("server/src/bin/sign_audit_export.rs") ;;
+	verify_audit_export) bin_files=("server/src/bin/verify_audit_export.rs") ;;
+	verify_audit_log) bin_files=("server/src/bin/verify_audit_log.rs") ;;
+	verify_backup) bin_files=("server/src/bin/verify_backup.rs") ;;
 	*)
 		echo "FAIL unknown bin ${bin_name}" >&2
 		failures=$((failures + 1))
 		continue
 		;;
 	esac
-	actual_tests="$(grep -cE '^[[:space:]]*#\[(tokio::)?test\]' "$bin_file" || true)"
+	if ((${#bin_files[@]} > 0)); then
+		actual_tests="$(count_matches_in_files '^[[:space:]]*#\[(tokio::)?test\]' "${bin_files[@]}")"
+	else
+		actual_tests=""
+	fi
 
 	# 既存どおり TEST_SPECIFICATION の記載件数（<bin> <N>件 / <bin> <N>テスト）を照合。
 	documented_tests="$(doc_bin_counts "$bin_name")"
@@ -400,7 +432,11 @@ if [[ ! "$doctor_group_sum" =~ ^[0-9]+$ ]]; then
 	echo "FAIL doctor group breakdown: no valid CLI-01 '| 群 | 件数 |' table in ${spec}" >&2
 	failures=$((failures + 1))
 else
-	doctor_test_total="$(grep -cE '^[[:space:]]*#\[(tokio::)?test\]' server/src/bin/doctor.rs || true)"
+	if ((${#doctor_rs_files[@]} > 0)); then
+		doctor_test_total="$(count_matches_in_files '^[[:space:]]*#\[(tokio::)?test\]' "${doctor_rs_files[@]}")"
+	else
+		doctor_test_total=""
+	fi
 	assert_numbers_match "doctor group breakdown sum" "$doctor_test_total" "$doctor_group_sum"
 fi
 
@@ -452,32 +488,35 @@ fi
 # 実コード側は #[test] / #[tokio::test] が付いた fn 名のみを集合にする。
 # 属性行・空行・コメントを飛ばし、直後の fn を awk で拾う（ヘルパー fn は除外）。
 declare -A doctor_test_fn_names=()
-while IFS= read -r name; do
-	[[ -z "$name" ]] && continue
-	doctor_test_fn_names["$name"]=1
-done < <(
-	awk '
-		/^[[:space:]]*#\[(tokio::)?test\]/ { pending = 1; next }
-		pending && /^[[:space:]]*$/ { next }
-		pending && /^[[:space:]]*#\[/ { next }
-		pending && /^[[:space:]]*\/\// { next }
-		pending && /^[[:space:]]*(pub[[:space:]]+)?(async[[:space:]]+)?fn[[:space:]]/ {
-			line = $0
-			sub(/^[[:space:]]*(pub[[:space:]]+)?(async[[:space:]]+)?fn[[:space:]]+/, "", line)
-			sub(/[^A-Za-z0-9_].*$/, "", line)
-			if (line != "") { print line; pending = 0 }
-			next
-		}
-		{ pending = 0 }
-	' server/src/bin/doctor.rs | sort -u || true
-)
+if ((${#doctor_rs_files[@]} > 0)); then
+	while IFS= read -r name; do
+		[[ -z "$name" ]] && continue
+		doctor_test_fn_names["$name"]=1
+	done < <(
+		awk '
+			FNR == 1 { pending = 0 }
+			/^[[:space:]]*#\[(tokio::)?test\]/ { pending = 1; next }
+			pending && /^[[:space:]]*$/ { next }
+			pending && /^[[:space:]]*#\[/ { next }
+			pending && /^[[:space:]]*\/\// { next }
+			pending && /^[[:space:]]*(pub[[:space:]]+)?(async[[:space:]]+)?fn[[:space:]]/ {
+				line = $0
+				sub(/^[[:space:]]*(pub[[:space:]]+)?(async[[:space:]]+)?fn[[:space:]]+/, "", line)
+				sub(/[^A-Za-z0-9_].*$/, "", line)
+				if (line != "") { print line; pending = 0 }
+				next
+			}
+			{ pending = 0 }
+		' "${doctor_rs_files[@]}" | sort -u || true
+	)
+fi
 
 if ((${#cli01_doc_test_names[@]} == 0)); then
 	echo "FAIL doctor group test names: no backtick test name found in CLI-01 '| 群 | 件数 | テスト名 |' table in ${spec}" >&2
 	failures=$((failures + 1))
 fi
 if ((${#doctor_test_fn_names[@]} == 0)); then
-	echo "FAIL doctor #[test] names: no #[test]/#[tokio::test] fn found in server/src/bin/doctor.rs" >&2
+	echo "FAIL doctor #[test] names: no #[test]/#[tokio::test] fn found in server/src/bin/doctor" >&2
 	failures=$((failures + 1))
 fi
 
@@ -485,13 +524,13 @@ fi
 if ((${#cli01_doc_test_names[@]} > 0 && ${#doctor_test_fn_names[@]} > 0)); then
 	for name in "${!cli01_doc_test_names[@]}"; do
 		if [[ -z "${doctor_test_fn_names[$name]:-}" ]]; then
-			echo "FAIL doctor group test name: '${name}' in CLI-01 table but no #[test] fn in doctor.rs" >&2
+			echo "FAIL doctor group test name: '${name}' in CLI-01 table but no #[test] fn in server/src/bin/doctor" >&2
 			failures=$((failures + 1))
 		fi
 	done
 	for name in "${!doctor_test_fn_names[@]}"; do
 		if [[ -z "${cli01_doc_test_names[$name]:-}" ]]; then
-			echo "FAIL doctor #[test] name: '${name}' in doctor.rs but not in CLI-01 table in ${spec}" >&2
+			echo "FAIL doctor #[test] name: '${name}' in server/src/bin/doctor but not in CLI-01 table in ${spec}" >&2
 			failures=$((failures + 1))
 		fi
 	done
