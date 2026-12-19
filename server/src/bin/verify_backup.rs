@@ -98,8 +98,21 @@ fn ensure_no_sidecars(path: &Path) -> anyhow::Result<()> {
 /// ため、実 libsql の一時 DB を渡してテストできる。既存 CLI の判定順と
 /// エラー文（stdout の成功行含む）は維持する。
 async fn verify_backup_at(path: &Path) -> anyhow::Result<BackupStats> {
-    if !path.exists() {
-        return Err(anyhow!("backup file does not exist: {}", path.display()));
+    match std::fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(anyhow!("backup file does not exist: {}", path.display()));
+        }
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("cannot inspect backup file: {}", path.display()));
+        }
+        Ok(md) if md.file_type().is_symlink() => {
+            return Err(anyhow!("backup must not be a symlink: {}", path.display()));
+        }
+        Ok(md) if !md.file_type().is_file() => {
+            return Err(anyhow!("backup must be a regular file: {}", path.display()));
+        }
+        Ok(_) => {}
     }
     // DB を開く前に検査する（restore_db と同じ順番）。
     ensure_no_sidecars(path)?;
@@ -552,5 +565,27 @@ mod tests {
             verify_backup_at(&backup).await.is_err(),
             "non-SQLite file must be rejected"
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn symlink_and_directory_backups_are_rejected() {
+        let dir = TempDir::new();
+        let real = dir.db("real.db");
+        create_backup(&real, true, true, 1).await;
+
+        let link = dir.db("link.db");
+        std::os::unix::fs::symlink(&real, &link).expect("create symlink");
+        let err = verify_backup_at(&link)
+            .await
+            .expect_err("symlink backup must be rejected");
+        assert!(error_text(&err).contains("symlink"), "{err:#}");
+
+        let sub = dir.db("subdir");
+        std::fs::create_dir(&sub).expect("create subdir");
+        let err = verify_backup_at(&sub)
+            .await
+            .expect_err("directory backup must be rejected");
+        assert!(error_text(&err).contains("regular file"), "{err:#}");
     }
 }

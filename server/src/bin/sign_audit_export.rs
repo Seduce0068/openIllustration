@@ -7,7 +7,12 @@ use common::{
 use libsql::Builder;
 use server::cli_args;
 use server::resolve_database_url;
-use std::{fs::OpenOptions, io::Write};
+use std::{
+    fs::OpenOptions,
+    io::{Read, Write},
+};
+
+const MAX_SIGNING_KEY_BYTES: u64 = 64 * 1024;
 
 #[derive(Debug, Default)]
 struct Args {
@@ -93,20 +98,21 @@ fn database_token_from_env_value(value: EnvValue) -> anyhow::Result<String> {
 }
 
 /// 署名鍵の権限を検査する。PEM が 0644 等で露出していないことを保証する。
-/// ファイルは owner-only（0600/0400）を要求し、親ディレクトリが group/other
+/// ファイルは通常ファイルかつ owner-only（0600/0400）を要求し、親ディレクトリが group/other
 /// 書き込み可能な場合は拒否、0700 でない場合は警告する。
-fn check_signing_key_permissions(path: &str) -> anyhow::Result<()> {
+fn check_signing_key_permissions(path: &str) -> anyhow::Result<std::path::PathBuf> {
+    let resolved = std::fs::canonicalize(path)
+        .with_context(|| format!("failed to resolve signing key: {path}"))?;
+    let meta = std::fs::metadata(&resolved)
+        .with_context(|| format!("failed to stat signing key: {path}"))?;
+    if !meta.file_type().is_file() {
+        return Err(anyhow!("signing key must be a regular file: {path}"));
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
 
-        // canonicalize してシンボリックリンク先の実ファイル/ディレクトリを検査する。
-        let resolved = std::fs::canonicalize(path)
-            .with_context(|| format!("failed to resolve signing key: {path}"))?;
-        let mode = std::fs::metadata(&resolved)
-            .with_context(|| format!("failed to stat signing key: {path}"))?
-            .mode()
-            & 0o777;
+        let mode = meta.mode() & 0o777;
         if mode & 0o077 != 0 {
             return Err(anyhow!(
                 "signing key {path} has permissions {mode:04o}; require owner-only 0600 (chmod 600)"
@@ -134,9 +140,46 @@ fn check_signing_key_permissions(path: &str) -> anyhow::Result<()> {
             }
         }
     }
+    Ok(resolved)
+}
+
+/// 権限検査・TOCTOU 防止・サイズ上限付きで署名鍵 PEM を読み込む。
+fn read_signing_key_pem(path: &str) -> anyhow::Result<String> {
+    let resolved = check_signing_key_permissions(path)?;
+    let pre_meta = std::fs::metadata(&resolved)
+        .with_context(|| format!("failed to stat signing key: {path}"))?;
+    let file = std::fs::File::open(&resolved).context("failed to read signing key")?;
+    let fd_meta = file
+        .metadata()
+        .with_context(|| format!("failed to stat opened signing key: {path}"))?;
+    if !fd_meta.file_type().is_file() {
+        return Err(anyhow!("signing key is not a regular file: {path}"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if pre_meta.dev() != fd_meta.dev() || pre_meta.ino() != fd_meta.ino() {
+            return Err(anyhow!("signing key changed while opening: {path}"));
+        }
+        let mode = fd_meta.mode() & 0o777;
+        if mode & 0o077 != 0 {
+            return Err(anyhow!(
+                "signing key {path} has permissions {mode:04o}; require owner-only 0600 (chmod 600)"
+            ));
+        }
+    }
     #[cfg(not(unix))]
-    let _ = path;
-    Ok(())
+    let _ = pre_meta;
+    let mut bytes = Vec::new();
+    file.take(MAX_SIGNING_KEY_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .context("failed to read signing key")?;
+    if bytes.len() as u64 > MAX_SIGNING_KEY_BYTES {
+        return Err(anyhow!(
+            "signing key exceeds maximum size of {MAX_SIGNING_KEY_BYTES} bytes"
+        ));
+    }
+    String::from_utf8(bytes).context("signing key is not valid UTF-8")
 }
 
 /// 既存ファイルを決して上書きせずに出力ファイルを生成する（TOCTOU 対策）。
@@ -298,9 +341,7 @@ async fn main() -> anyhow::Result<()> {
         .signing_key
         .ok_or_else(|| anyhow!("--signing-key is required"))?;
     let output = args.output.ok_or_else(|| anyhow!("--output is required"))?;
-    check_signing_key_permissions(&signing_key_path)?;
-    let private_key_pem =
-        std::fs::read_to_string(&signing_key_path).context("failed to read signing key")?;
+    let private_key_pem = read_signing_key_pem(&signing_key_path)?;
 
     // 暗黙の file:local.db 既定は撤廃。明示設定がなければ起動しない。
     let database_url = resolve_database_url(args.database_url, read_env("DATABASE_URL"))
@@ -412,10 +453,11 @@ async fn main() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        DATABASE_TOKEN_INVALID, bool_flag_from_env_value, check_signing_key_permissions,
-        create_snapshot_output, database_token_from_env_value, ensure_audit_not_empty,
-        ensure_include_reasons_allowed, parse_args_from, publish_snapshot_atomic,
-        publish_snapshot_atomic_with, resolve_database_url,
+        DATABASE_TOKEN_INVALID, MAX_SIGNING_KEY_BYTES, bool_flag_from_env_value,
+        check_signing_key_permissions, create_snapshot_output, database_token_from_env_value,
+        ensure_audit_not_empty, ensure_include_reasons_allowed, parse_args_from,
+        publish_snapshot_atomic, publish_snapshot_atomic_with, read_signing_key_pem,
+        resolve_database_url,
     };
     use common::env::{EnvValue, classify};
     use server::DatabaseUrlError;
@@ -873,5 +915,38 @@ mod tests {
         assert_eq!(token_error, DATABASE_TOKEN_INVALID);
         assert!(!token_error.as_bytes().contains(&0xff), "{token_error:?}");
         assert!(!token_error.contains("DATABASE_TOKEN="), "{token_error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_signing_key_pem_enforces_size_and_regular_file() {
+        let dir = TempDir::new();
+        let key = dir.child("key.pem");
+        write_key(&key, 0o600);
+        let content = read_signing_key_pem(&path_str(&key)).expect("valid 0600 key must be read");
+        assert_eq!(content, "dummy pkcs8 key");
+
+        let big = dir.child("big.pem");
+        {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&big)
+                .expect("create big key");
+            f.write_all(&vec![b'A'; (MAX_SIGNING_KEY_BYTES as usize) + 1])
+                .expect("write big key");
+            std::fs::set_permissions(&big, std::fs::Permissions::from_mode(0o600))
+                .expect("set 0600");
+        }
+        let err = read_signing_key_pem(&path_str(&big)).expect_err("oversized key must fail");
+        assert!(err.to_string().contains("exceeds maximum size"), "{err:#}");
+
+        let sub = dir.child("subdir");
+        std::fs::create_dir(&sub).expect("create subdir");
+        set_mode(&sub, 0o700);
+        let err = read_signing_key_pem(&path_str(&sub)).expect_err("directory must fail");
+        assert!(err.to_string().contains("regular file"), "{err:#}");
     }
 }

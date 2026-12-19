@@ -4,7 +4,12 @@ use common::instance_lock::{instance_lock_owner_alive, parse_instance_lock};
 use libsql::Builder;
 use server::cli_args;
 use server::resolve_database_url;
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+const MAX_INSTANCE_LOCK_BYTES: u64 = 256;
+static BACKUP_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Default)]
 struct Args {
@@ -86,22 +91,57 @@ fn local_db_path(database_url: &str) -> Option<&str> {
     }
 }
 
+fn read_instance_lock_bounded(lock: &Path) -> anyhow::Result<Option<String>> {
+    let lock_display = lock.display();
+    let sym_meta = match std::fs::symlink_metadata(lock) {
+        Ok(md) => md,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("cannot inspect instance lock: {lock_display}"));
+        }
+    };
+    if sym_meta.file_type().is_symlink() || !sym_meta.file_type().is_file() {
+        anyhow::bail!("instance lock must be a regular file: {lock_display}");
+    }
+    let file = std::fs::File::open(lock)
+        .with_context(|| format!("cannot read instance lock: {lock_display}"))?;
+    let fd_meta = file
+        .metadata()
+        .with_context(|| format!("cannot stat instance lock: {lock_display}"))?;
+    if !fd_meta.file_type().is_file() {
+        anyhow::bail!("instance lock is not a regular file: {lock_display}");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if sym_meta.dev() != fd_meta.dev() || sym_meta.ino() != fd_meta.ino() {
+            anyhow::bail!("instance lock changed while opening: {lock_display}");
+        }
+    }
+    let mut buf = Vec::new();
+    file.take(MAX_INSTANCE_LOCK_BYTES + 1)
+        .read_to_end(&mut buf)
+        .with_context(|| format!("cannot read instance lock: {lock_display}"))?;
+    if buf.len() as u64 > MAX_INSTANCE_LOCK_BYTES {
+        anyhow::bail!(
+            "instance lock exceeds maximum size of {MAX_INSTANCE_LOCK_BYTES} bytes: {lock_display}"
+        );
+    }
+    let contents = String::from_utf8(buf)
+        .with_context(|| format!("instance lock is not valid UTF-8: {lock_display}"))?;
+    Ok(Some(contents))
+}
+
 /// `<db>.instance.lock` が生存中のサーバーに保持されていないか検査する。
 /// ロックが無い、または明らかに stale（PID 不存在）なら続行を許可する。
 /// ロックの読み取りや生存判定が不能な場合は拒否する（fail-closed）。
 fn ensure_no_live_instance(db_path: &str) -> anyhow::Result<()> {
     let lock_path = format!("{db_path}.instance.lock");
     let lock = Path::new(&lock_path);
-    match std::fs::symlink_metadata(lock) {
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => {
-            return Err(error)
-                .with_context(|| format!("cannot inspect instance lock: {lock_path}"));
-        }
-    }
-    let contents = std::fs::read_to_string(lock)
-        .with_context(|| format!("cannot read instance lock: {lock_path}"))?;
+    let Some(contents) = read_instance_lock_bounded(lock)? else {
+        return Ok(());
+    };
     let (pid, starttime) = parse_instance_lock(&contents);
     // PID が読めない壊れ内容は所有者を識別できないため、stale とみなさず拒否する
     // （サーバー起動側と同じ fail-closed 契約）。
@@ -121,7 +161,7 @@ fn ensure_no_live_instance(db_path: &str) -> anyhow::Result<()> {
 
 /// 出力先パスの事前検証を行う。
 /// シンボリックリンク・既存ファイル・ファイル名欠落・親ディレクトリ不在・
-/// SQL リテラルに埋め込めないシングルクォートを拒否する。
+/// SQL リテラルに埋め込めないシングルクォートや制御文字を拒否する。
 fn validate_output_path(output: &str) -> anyhow::Result<&Path> {
     let output_path = Path::new(output);
     if output_path.file_name().is_none() {
@@ -142,10 +182,14 @@ fn validate_output_path(output: &str) -> anyhow::Result<&Path> {
             parent.display()
         ));
     }
-    // VACUUM INTO accepts a SQL string literal; reject quotes to avoid injection.
-    if output.contains('\'') {
+    // VACUUM INTO accepts a SQL string literal; reject quotes and control characters.
+    if output.contains('\'')
+        || output.contains('\0')
+        || output.contains('\n')
+        || output.contains('\r')
+    {
         return Err(anyhow!(
-            "backup output path must not contain a single quote"
+            "backup output path must not contain a single quote or control character"
         ));
     }
     Ok(output_path)
@@ -153,7 +197,8 @@ fn validate_output_path(output: &str) -> anyhow::Result<&Path> {
 
 /// 0700 の一時作業ディレクトリを作成する（作成時から権限を固定し、umask による露出窓を作らない）。
 fn create_backup_temp_dir(output_path: &Path) -> anyhow::Result<PathBuf> {
-    let tmp_dir = output_path.with_extension(format!("backup-tmp-{}", std::process::id()));
+    let seq = BACKUP_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_dir = output_path.with_extension(format!("backup-tmp-{}-{seq}", std::process::id()));
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -594,6 +639,32 @@ mod tests {
         write_lock(&db, "not-a-pid\n");
         // PID が読めない壊れロックは所有者識別不能なので、stale 回収せず拒否する。
         assert!(ensure_no_live_instance(&db).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn backup_rejects_symlink_instance_lock() {
+        let dir = TempDir::new();
+        let db = dir.db("app.db");
+        let target = dir.0.join("decoy");
+        std::fs::write(&target, "999999\n").expect("write decoy");
+        std::os::unix::fs::symlink(&target, format!("{db}.instance.lock"))
+            .expect("create symlink lock");
+        let err = ensure_no_live_instance(&db).expect_err("symlink lock must be rejected");
+        assert!(err.to_string().contains("regular file"), "{err:#}");
+    }
+
+    #[test]
+    fn backup_rejects_oversized_instance_lock_and_control_char_output() {
+        let dir = TempDir::new();
+        let db = dir.db("app.db");
+        write_lock(&db, &"1".repeat(300));
+        let err = ensure_no_live_instance(&db).expect_err("oversized lock must be rejected");
+        assert!(err.to_string().contains("exceeds maximum size"), "{err:#}");
+
+        assert!(validate_output_path(&dir.db("bad\nname.db")).is_err());
+        assert!(validate_output_path(&dir.db("bad\rname.db")).is_err());
+        assert!(validate_output_path(&dir.db("bad\0name.db")).is_err());
     }
 
     // --- resolve_database_url: 暗黙既定値の撤廃 ---

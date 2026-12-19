@@ -23,6 +23,50 @@ use tracing::{info, warn};
 
 const MIGRATIONS_DIR: &str = "migrations";
 const MIGRATIONS_TABLE: &str = "_migrations";
+const MAX_MIGRATION_SQL_BYTES: u64 = 4 * 1024 * 1024;
+
+fn read_migration_sql(path: &Path) -> Result<String, AppError> {
+    use std::io::Read;
+
+    let sym_meta = fs::symlink_metadata(path)
+        .map_err(|e| AppError::Internal(format!("Failed to inspect migration file: {e}")))?;
+    if sym_meta.file_type().is_symlink() || !sym_meta.file_type().is_file() {
+        return Err(AppError::Internal(
+            "Migration entry must be a regular file (symlinks and special files are rejected)"
+                .to_string(),
+        ));
+    }
+    let file = fs::File::open(path)
+        .map_err(|e| AppError::Internal(format!("Failed to open migration file: {e}")))?;
+    let fd_meta = file
+        .metadata()
+        .map_err(|e| AppError::Internal(format!("Failed to stat migration file: {e}")))?;
+    if !fd_meta.file_type().is_file() {
+        return Err(AppError::Internal(
+            "Migration file is not a regular file".to_string(),
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if sym_meta.dev() != fd_meta.dev() || sym_meta.ino() != fd_meta.ino() {
+            return Err(AppError::Internal(
+                "Migration file changed while opening".to_string(),
+            ));
+        }
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_MIGRATION_SQL_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| AppError::Internal(format!("Failed to read migration file: {e}")))?;
+    if bytes.len() as u64 > MAX_MIGRATION_SQL_BYTES {
+        return Err(AppError::Internal(format!(
+            "Migration file exceeds maximum size of {MAX_MIGRATION_SQL_BYTES} bytes"
+        )));
+    }
+    String::from_utf8(bytes)
+        .map_err(|_| AppError::Internal("Migration file is not valid UTF-8".to_string()))
+}
 
 /// Fixed diagnostics for `MIGRATIONS_DIR` validation. The raw value is never
 /// echoed: invalid configuration is rejected fail-closed without leaking it.
@@ -221,6 +265,14 @@ fn collect_migration_files(migrations_path: &Path) -> Result<Vec<MigrationFile>,
         let path = entry.path();
         if path.extension().and_then(|s| s.to_str()) != Some("sql") {
             continue;
+        }
+        let sym_meta = fs::symlink_metadata(&path)
+            .map_err(|e| AppError::Internal(format!("Failed to inspect migration entry: {}", e)))?;
+        if sym_meta.file_type().is_symlink() || !sym_meta.file_type().is_file() {
+            return Err(AppError::Internal(format!(
+                "Migration entry '{}' must be a regular file",
+                entry.file_name().to_string_lossy()
+            )));
         }
         let filename = entry.file_name().to_string_lossy().to_string();
         let (version, version_token, name) = parse_migration_filename(&filename)?;
@@ -454,8 +506,7 @@ pub async fn run_migrations_from(db: &Connection, migrations_path: &Path) -> Res
         }
 
         info!("Applying migration: {}", file.filename);
-        let sql = fs::read_to_string(&file.path)
-            .map_err(|e| AppError::Internal(format!("Failed to read migration file: {}", e)))?;
+        let sql = read_migration_sql(&file.path)?;
         apply_migration(db, &file.version_token, &file.name, &sql).await?;
     }
 
@@ -511,8 +562,7 @@ pub async fn verify_migrations_from(
     }
 
     for file in files {
-        let sql = fs::read_to_string(&file.path)
-            .map_err(|e| AppError::Internal(format!("Failed to read migration file: {}", e)))?;
+        let sql = read_migration_sql(&file.path)?;
         let expected_checksum = calculate_checksum(&sql);
 
         let mut rows = db
@@ -1000,6 +1050,37 @@ mod tests {
             "unexpected error: {err}"
         );
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn collect_migration_files_rejects_symlink_sql() {
+        let dir = temp_migrations_dir("symlink_sql");
+        let outside = dir.join("outside.txt");
+        fs::write(&outside, "SELECT 1;").unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("001_linked.sql")).unwrap();
+
+        let err = collect_migration_files(&dir).unwrap_err();
+        assert!(
+            err.to_string().contains("regular file"),
+            "unexpected error: {err}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_migration_sql_rejects_oversized_file() {
+        let dir = temp_migrations_dir("oversized_sql");
+        let path = dir.join("001_big.sql");
+        let oversized = vec![b' '; (MAX_MIGRATION_SQL_BYTES as usize) + 1];
+        fs::write(&path, oversized).unwrap();
+
+        let err = read_migration_sql(&path).unwrap_err();
+        assert!(
+            err.to_string().contains("exceeds maximum size"),
+            "unexpected error: {err}"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

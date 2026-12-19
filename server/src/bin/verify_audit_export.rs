@@ -1,6 +1,41 @@
 use anyhow::{Context, anyhow};
 use common::{SignedAuditSnapshot, verify_audit_snapshot};
 use server::cli_args;
+use std::io::Read;
+use std::path::Path;
+
+const MAX_SNAPSHOT_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_PUBLIC_KEY_BYTES: u64 = 64 * 1024;
+
+fn read_bounded_regular_file(path: &Path, max_bytes: u64, label: &str) -> anyhow::Result<Vec<u8>> {
+    let sym_meta =
+        std::fs::symlink_metadata(path).with_context(|| format!("failed to inspect {label}"))?;
+    if sym_meta.file_type().is_symlink() || !sym_meta.file_type().is_file() {
+        return Err(anyhow!("{label} must be a regular file"));
+    }
+    let file = std::fs::File::open(path).with_context(|| format!("failed to read {label}"))?;
+    let fd_meta = file
+        .metadata()
+        .with_context(|| format!("failed to stat {label}"))?;
+    if !fd_meta.file_type().is_file() {
+        return Err(anyhow!("{label} is not a regular file"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if sym_meta.dev() != fd_meta.dev() || sym_meta.ino() != fd_meta.ino() {
+            return Err(anyhow!("{label} changed while opening"));
+        }
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes + 1)
+        .read_to_end(&mut buf)
+        .with_context(|| format!("failed to read {label}"))?;
+    if buf.len() as u64 > max_bytes {
+        return Err(anyhow!("{label} exceeds maximum size of {max_bytes} bytes"));
+    }
+    Ok(buf)
+}
 
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Args {
@@ -129,11 +164,13 @@ fn main() -> anyhow::Result<()> {
     let key_path = args
         .public_key
         .ok_or_else(|| anyhow!("--public-key is required"))?;
-    let snapshot: SignedAuditSnapshot = serde_json::from_str(
-        &std::fs::read_to_string(&snapshot_path).context("failed to read snapshot")?,
-    )
-    .context("failed to parse snapshot")?;
-    let public_key = std::fs::read(&key_path).context("failed to read public key")?;
+    let snapshot_bytes =
+        read_bounded_regular_file(Path::new(&snapshot_path), MAX_SNAPSHOT_BYTES, "snapshot")?;
+    let snapshot_text = String::from_utf8(snapshot_bytes).context("snapshot is not valid UTF-8")?;
+    let snapshot: SignedAuditSnapshot =
+        serde_json::from_str(&snapshot_text).context("failed to parse snapshot")?;
+    let public_key =
+        read_bounded_regular_file(Path::new(&key_path), MAX_PUBLIC_KEY_BYTES, "public key")?;
 
     let outcome = verify_export(&snapshot, &public_key, args.expect_root.as_deref());
     match &outcome {
@@ -726,5 +763,35 @@ mod tests {
             "snapshot temp file must be removed on Drop"
         );
         assert!(!paths.1.exists(), "key temp file must be removed on Drop");
+    }
+
+    #[test]
+    fn bounded_regular_file_enforces_size_limit_and_rejects_special_entries() {
+        let dir = TempDir::new();
+        let ok_file = dir.child("small.bin");
+        std::fs::write(&ok_file, b"hello").expect("write small file");
+        assert_eq!(
+            read_bounded_regular_file(&ok_file, 5, "snapshot").expect("exact limit must pass"),
+            b"hello"
+        );
+
+        let err = read_bounded_regular_file(&ok_file, 4, "snapshot")
+            .expect_err("oversized file must be rejected");
+        assert!(err.to_string().contains("exceeds maximum size"), "{err:#}");
+
+        let sub = dir.child("subdir");
+        std::fs::create_dir(&sub).expect("create subdir");
+        let err = read_bounded_regular_file(&sub, 64, "public key")
+            .expect_err("directory must be rejected");
+        assert!(err.to_string().contains("regular file"), "{err:#}");
+
+        #[cfg(unix)]
+        {
+            let link = dir.child("link.bin");
+            std::os::unix::fs::symlink(&ok_file, &link).expect("create symlink");
+            let err = read_bounded_regular_file(&link, 64, "snapshot")
+                .expect_err("symlink must be rejected");
+            assert!(err.to_string().contains("regular file"), "{err:#}");
+        }
     }
 }
