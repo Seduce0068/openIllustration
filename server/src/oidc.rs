@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
     sync::{Arc, Mutex},
     time::{Duration as StdDuration, Instant},
 };
@@ -49,36 +50,56 @@ pub const MAX_AUTH_AGE_MAX_SECS: u64 = 2_592_000;
 const REFRESH_TTL_SECS: i64 = 30 * 24 * 60 * 60;
 /// OIDC Back-Channel Logout の events クレームに必須のキー。
 const BACKCHANNEL_LOGOUT_EVENT: &str = "http://schemas.openid.net/event/backchannel-logout";
+fn is_localhost_domain(host: &str) -> bool {
+    let normalized = host.trim_end_matches('.').to_ascii_lowercase();
+    normalized == "localhost" || normalized.ends_with(".localhost")
+}
+
+fn parse_url_host_ip(host: &str) -> Option<IpAddr> {
+    if let Some(bracketed) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        return bracketed.parse::<Ipv6Addr>().ok().map(IpAddr::V6);
+    }
+    if let Ok(v4) = host.parse::<Ipv4Addr>() {
+        return Some(IpAddr::V4(v4));
+    }
+    host.parse::<Ipv6Addr>().ok().map(IpAddr::V6)
+}
+
 /// SSRF 対策: OIDC エンドポイントは https のみ受け付ける。
 ///
-/// 開発用の mock 認証が明示的に有効な場合だけ localhost の http を許容し、
-/// 本番相当では http / 不正文字列を拒否する（fail-closed）。
+/// 開発用の mock 認証が明示的に有効な場合だけ localhost / ループバックの http を許容し、
+/// 本番相当では http / 不正文字列 / 非グローバル IP（プライベート・ループバック・
+/// リンクローカル・IMDS・CGNAT・ULA・IPv4-mapped/compatible・NAT64/6to4 等）および
+/// `localhost` / `*.localhost` ドメインを拒否する（fail-closed）。
 /// userinfo（`user@` / `user:pass@`）を含む URL も、秘密情報の混入と
 /// なりすましリスクがあるため常に拒否する（`username()` が空かつ
 /// `password()` が None を必須化）。
 /// 戻り値は真偽のみで、判定対象の値は保持・露出しない。
 /// `validate_oidc_config_with` 経由で `from_env_with` と `doctor` が同じ判定を共有する。
 pub fn is_valid_oidc_endpoint(value: &str, allow_mock_auth: bool) -> bool {
-    match reqwest::Url::parse(value) {
-        Ok(url) => {
-            // userinfo 成分がある場合はスキームに関係なく拒否する。
-            if !url.username().is_empty() || url.password().is_some() {
-                return false;
-            }
-            if url.scheme() == "https" {
-                true
-            } else if url.scheme() == "http" && allow_mock_auth {
-                matches!(
-                    url.host_str()
-                        .map(|host| host.to_ascii_lowercase())
-                        .as_deref(),
-                    Some("localhost" | "127.0.0.1" | "[::1]" | "::1")
-                )
-            } else {
-                false
-            }
+    let Ok(url) = reqwest::Url::parse(value) else {
+        return false;
+    };
+    // userinfo 成分がある場合はスキームに関係なく拒否する。
+    if !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    let Some(host) = url.host_str().filter(|h| !h.is_empty()) else {
+        return false;
+    };
+
+    if url.scheme() == "https" {
+        if let Some(ip) = parse_url_host_ip(host) {
+            return crate::network::is_allowed_outbound_ip(ip, allow_mock_auth);
         }
-        Err(_) => false,
+        allow_mock_auth || !is_localhost_domain(host)
+    } else if url.scheme() == "http" && allow_mock_auth {
+        if let Some(ip) = parse_url_host_ip(host) {
+            return crate::network::is_loopback_ip(ip);
+        }
+        is_localhost_domain(host)
+    } else {
+        false
     }
 }
 
@@ -472,25 +493,35 @@ pub fn refresh_cookie_from_headers(headers: &HeaderMap) -> Option<&str> {
 
 /// `/auth/refresh` の Origin 検証。Cookie を読む前に呼ぶ。
 ///
-/// `Origin` は `ALLOWED_ORIGINS` のいずれかと完全一致でなければならない。
-/// `Sec-Fetch-Site: cross-site` は明示拒否するが、`same-origin` / `same-site` /
-/// ヘッダ欠損は許可する（`app.example.com` → `api.example.com` の
-/// same-site cross-origin 契約を維持するため）。
-fn refresh_origin_allowed(state: &AppState, headers: &HeaderMap) -> bool {
-    let Some(origin) = headers.get(header::ORIGIN) else {
+/// `Origin` は単一ヘッダかつ `ALLOWED_ORIGINS` のいずれかと完全一致でなければ
+/// ならない（重複 `Origin` は fail-closed）。`Sec-Fetch-Site` は全ヘッダを走査し、
+/// 非 UTF-8 または `cross-site` を含む場合は拒否する（`same-origin` / `same-site` /
+/// ヘッダ欠損は許可し、`app.example.com` → `api.example.com` の same-site
+/// cross-origin 契約を維持する）。
+fn refresh_origin_allowed_for(allowed_origins: &[HeaderValue], headers: &HeaderMap) -> bool {
+    let mut origins = headers.get_all(header::ORIGIN).iter();
+    let Some(origin) = origins.next() else {
         return false;
     };
-    if !state
-        .allowed_origins
-        .iter()
-        .any(|allowed| allowed == origin)
-    {
+    if origins.next().is_some() {
         return false;
     }
-    !headers
-        .get("sec-fetch-site")
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.eq_ignore_ascii_case("cross-site"))
+    if !allowed_origins.iter().any(|allowed| allowed == origin) {
+        return false;
+    }
+    for value in headers.get_all("sec-fetch-site") {
+        let Ok(site) = value.to_str() else {
+            return false;
+        };
+        if site.trim().eq_ignore_ascii_case("cross-site") {
+            return false;
+        }
+    }
+    true
+}
+
+fn refresh_origin_allowed(state: &AppState, headers: &HeaderMap) -> bool {
+    refresh_origin_allowed_for(&state.allowed_origins, headers)
 }
 
 /// 再認証で不要になった古い失効閾値だけを DB から削除する。
@@ -984,7 +1015,8 @@ async fn read_bounded_json<T: serde::de::DeserializeOwned>(
             Ok(None) => break,
             Err(e) => {
                 return Err(AppError::Internal(format!(
-                    "{kind} response read failed: {e}"
+                    "{kind} response read failed: {}",
+                    crate::describe_reqwest_error(&e)
                 )));
             }
         }
@@ -1001,7 +1033,12 @@ async fn fetch_jwks(
         .get(&config.jwks_uri)
         .send()
         .await
-        .map_err(|e| AppError::Internal(format!("JWKS request failed: {e}")))?;
+        .map_err(|e| {
+            AppError::Internal(format!(
+                "JWKS request failed: {}",
+                crate::describe_reqwest_error(&e)
+            ))
+        })?;
     if !response.status().is_success() {
         return Err(AppError::Internal(
             "JWKS endpoint returned an error".to_string(),
@@ -1028,7 +1065,12 @@ async fn exchange_code(
         ])
         .send()
         .await
-        .map_err(|e| AppError::Internal(format!("token request failed: {e}")))?;
+        .map_err(|e| {
+            AppError::Internal(format!(
+                "token request failed: {}",
+                crate::describe_reqwest_error(&e)
+            ))
+        })?;
     if !response.status().is_success() {
         return Err(AppError::Unauthorized(
             "token endpoint rejected the authorization code".to_string(),
@@ -1100,7 +1142,7 @@ async fn verify_id_token(
     let _ = (&claims.exp, &claims.aud, claims.nbf);
 
     let now = Utc::now().timestamp() as usize;
-    if claims.iat > now + oidc.config.clock_skew_secs as usize {
+    if claims.iat > now.saturating_add(oidc.config.clock_skew_secs as usize) {
         return Err(AppError::Unauthorized(
             "ID token was issued in the future".to_string(),
         ));
@@ -1178,7 +1220,9 @@ async fn verify_id_token(
         let earliest = now
             .saturating_sub(max_age_secs as usize)
             .saturating_sub(oidc.config.clock_skew_secs as usize);
-        if auth_time < earliest || auth_time > now + oidc.config.clock_skew_secs as usize {
+        if auth_time < earliest
+            || auth_time > now.saturating_add(oidc.config.clock_skew_secs as usize)
+        {
             return Err(AppError::Unauthorized(
                 "ID token auth_time is outside the allowed window".to_string(),
             ));
@@ -1875,5 +1919,196 @@ mod tests {
             AppError::Internal(msg) => assert!(msg.contains("exceeded"), "unexpected msg: {msg}"),
             other => panic!("expected Internal error, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn is_valid_oidc_endpoint_rejects_ssrf_ip_literals_and_localhost() {
+        let always_rejected = [
+            "https://169.254.169.254/latest/meta-data/",
+            "https://10.0.0.1/token",
+            "https://172.16.0.1/token",
+            "https://192.168.1.1/token",
+            "https://100.64.0.1/token",
+            "https://0.0.0.0/token",
+            "https://0.1.2.3/token",
+            "https://[::]/token",
+            "https://[fe80::1]/token",
+            "https://[fc00::1]/token",
+            "https://[fd00::1]/token",
+            "https://[::ffff:169.254.169.254]/token",
+            "https://[::ffff:10.0.0.1]/token",
+            "https://[::10.0.0.1]/token",
+            "https://[64:ff9b::169.254.169.254]/token",
+            "https://[64:ff9b:1::1]/token",
+            "https://[2002:a9fe:a9fe::1]/token",
+            "https://2852039166/token",
+            "https://0xa9fea9fe/token",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://10.0.0.1/token",
+            "http://[::]/token",
+            "http://[fe80::1]/token",
+        ];
+        for raw in always_rejected {
+            for allow_mock_auth in [false, true] {
+                assert!(
+                    !is_valid_oidc_endpoint(raw, allow_mock_auth),
+                    "SSRF endpoint must be rejected: raw={raw}, mock={allow_mock_auth}"
+                );
+            }
+        }
+
+        let loopback_https = [
+            "https://localhost/token",
+            "https://LOCALHOST./token",
+            "https://sub.localhost/token",
+            "https://127.0.0.1/token",
+            "https://127.0.0.2/token",
+            "https://2130706433/token",
+            "https://0x7f000001/token",
+            "https://0177.0.0.1/token",
+            "https://[::1]/token",
+            "https://[::ffff:127.0.0.1]/token",
+            "https://[::127.0.0.1]/token",
+        ];
+        for raw in loopback_https {
+            assert!(
+                !is_valid_oidc_endpoint(raw, false),
+                "loopback https must be rejected in production: raw={raw}"
+            );
+            assert!(
+                is_valid_oidc_endpoint(raw, true),
+                "loopback https should be allowed in mock mode: raw={raw}"
+            );
+        }
+
+        for allow_mock_auth in [false, true] {
+            assert!(is_valid_oidc_endpoint(
+                "https://idp.example.jp/oauth2/token",
+                allow_mock_auth
+            ));
+            assert!(is_valid_oidc_endpoint(
+                "https://1.1.1.1/oauth2/token",
+                allow_mock_auth
+            ));
+        }
+    }
+
+    #[test]
+    fn validate_resolved_addrs_enforces_dns_rebinding_policy() {
+        use std::net::SocketAddr;
+
+        let empty: Vec<SocketAddr> = Vec::new();
+        assert!(crate::validate_resolved_addrs(empty, false).is_err());
+
+        let public_v4: SocketAddr = "93.184.216.34:443".parse().unwrap();
+        let loopback_v4: SocketAddr = "127.0.0.1:443".parse().unwrap();
+        let imds_v4: SocketAddr = "169.254.169.254:443".parse().unwrap();
+        let mapped_imds: SocketAddr = "[::ffff:169.254.169.254]:443".parse().unwrap();
+
+        assert!(crate::validate_resolved_addrs(vec![public_v4], false).is_ok());
+        assert!(crate::validate_resolved_addrs(vec![loopback_v4], false).is_err());
+        assert!(crate::validate_resolved_addrs(vec![loopback_v4], true).is_ok());
+        assert!(crate::validate_resolved_addrs(vec![imds_v4], false).is_err());
+        assert!(crate::validate_resolved_addrs(vec![imds_v4], true).is_err());
+        assert!(crate::validate_resolved_addrs(vec![mapped_imds], true).is_err());
+        // 混在応答（パブリック + 内部 IP）も fail-closed で拒否する。
+        assert!(crate::validate_resolved_addrs(vec![public_v4, imds_v4], false).is_err());
+        assert!(crate::validate_resolved_addrs(vec![public_v4, loopback_v4], false).is_err());
+    }
+
+    #[tokio::test]
+    async fn production_http_client_blocks_localhost_dns_and_redacts_url_in_errors() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let app = Router::new()
+            .route("/jwks", get(|| async { (StatusCode::OK, "{\"keys\":[]}") }))
+            .route("/token", post(|| async { (StatusCode::OK, "{}") }));
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let secret_marker = "secret-query-marker-98765";
+        let client = crate::build_http_client_with_dns_policy(StdDuration::from_secs(5), false)
+            .expect("http client");
+        let cfg = test_config(
+            format!("http://localhost:{port}/jwks?token={secret_marker}"),
+            format!("http://localhost:{port}/token?token={secret_marker}"),
+        );
+
+        let jwks_err = fetch_jwks(&client, &cfg)
+            .await
+            .expect_err("production client must block localhost DNS");
+        match jwks_err {
+            AppError::Internal(msg) => {
+                assert!(
+                    !msg.contains(secret_marker) && !msg.contains("localhost"),
+                    "JWKS error must redact URL: {msg}"
+                );
+            }
+            other => panic!("expected Internal error, got {other:?}"),
+        }
+
+        let Err(token_err) = exchange_code(&client, &cfg, "code", "verifier").await else {
+            panic!("production client must block localhost DNS on token exchange");
+        };
+        match token_err {
+            AppError::Internal(msg) => {
+                assert!(
+                    !msg.contains(secret_marker) && !msg.contains("localhost"),
+                    "token error must redact URL: {msg}"
+                );
+            }
+            other => panic!("expected Internal error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn refresh_origin_allowed_rejects_duplicate_origin_and_malformed_sec_fetch_site() {
+        let allowed = vec![HeaderValue::from_static("https://app.example.jp")];
+
+        // 単一の許可 Origin + same-site は許可。
+        let mut ok_headers = HeaderMap::new();
+        ok_headers.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("https://app.example.jp"),
+        );
+        ok_headers.insert("sec-fetch-site", HeaderValue::from_static("same-site"));
+        assert!(refresh_origin_allowed_for(&allowed, &ok_headers));
+
+        // 重複 Origin は拒否（fail-closed）。
+        let mut dup_origin = HeaderMap::new();
+        dup_origin.append(
+            header::ORIGIN,
+            HeaderValue::from_static("https://app.example.jp"),
+        );
+        dup_origin.append(
+            header::ORIGIN,
+            HeaderValue::from_static("https://evil.example"),
+        );
+        assert!(!refresh_origin_allowed_for(&allowed, &dup_origin));
+
+        // 2 つ目の Sec-Fetch-Site が cross-site なら拒否（fail-closed）。
+        let mut dup_sfs = HeaderMap::new();
+        dup_sfs.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("https://app.example.jp"),
+        );
+        dup_sfs.append("sec-fetch-site", HeaderValue::from_static("same-origin"));
+        dup_sfs.append("sec-fetch-site", HeaderValue::from_static("cross-site"));
+        assert!(!refresh_origin_allowed_for(&allowed, &dup_sfs));
+
+        // 非 UTF-8 の Sec-Fetch-Site は拒否（fail-closed）。
+        let mut non_utf8_sfs = HeaderMap::new();
+        non_utf8_sfs.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("https://app.example.jp"),
+        );
+        non_utf8_sfs.insert(
+            "sec-fetch-site",
+            HeaderValue::from_bytes(&[0xff]).expect("raw header"),
+        );
+        assert!(!refresh_origin_allowed_for(&allowed, &non_utf8_sfs));
     }
 }
