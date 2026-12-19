@@ -335,6 +335,7 @@ mod tests {
         let gov_details = format!("{SECRET_MARKER} details");
         let mut snapshot = SignedAuditSnapshot {
             version: AUDIT_SNAPSHOT_VERSION,
+            signature_algorithm: common::AuditSignatureAlgorithm::default(),
             reasons_masked: mask,
             entries,
             governance_entries: vec![GovernanceAuditEntry {
