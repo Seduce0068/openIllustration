@@ -125,15 +125,15 @@ cargo test -p common
 
 # CI と同じローカル再現ゲート（手元で緑にしてから push する）
 set -euo pipefail
-bash scripts/test-doc-numbers.sh
+rust-script scripts/test-doc-numbers.rs  # 互換: bash scripts/test-doc-numbers.sh
 for f in scripts/*.sh e2e/*.sh; do bash -n "$f" && shellcheck "$f"; done
 shfmt_out="$(shfmt -l scripts/*.sh e2e/*.sh)"
 [[ -z "$shfmt_out" ]] || { printf '%s\n' "$shfmt_out"; exit 1; }
 npx --no-install markdownlint-cli2 "docs/**/*.md" ".amazonq/rules/**/*.md" "todo.md" "README.md" "index.md"
 npm audit --audit-level=high && npm audit --prefix e2e --audit-level=high && npm audit --prefix client --audit-level=high
-bash scripts/test-backup-rotate.sh
-bash scripts/test-backup-cron-wrapper.sh
-bash scripts/test-prepare-distribution.sh
+rust-script scripts/test-backup-rotate.rs  # 互換: bash scripts/test-backup-rotate.sh
+rust-script scripts/test-backup-cron-wrapper.rs  # 互換: bash scripts/test-backup-cron-wrapper.sh
+rust-script scripts/test-prepare-distribution.rs  # 互換: bash scripts/test-prepare-distribution.sh
 
 # E2E（開発用・ローカル反復向け。初回は cd e2e && npm ci）
 # 前提: Google Chrome 120〜140（MIN_CHROME_MAJOR / MAX_CHROME_MAJOR）・trunk v0.21.14・Node 22.12 以上。
