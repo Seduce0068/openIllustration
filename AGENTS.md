@@ -27,7 +27,7 @@ generated:
 - `common/`: `server` / `client` 共有型・チェックサム処理。
 - `e2e/`: Playwright E2E テストと `e2e/ci-e2e.sh`（`trunk build` を含む）。
 - `scripts/`: バックアップ・配布・環境診断・ドキュメント整合スクリプト
-  （`test-doc-numbers.sh` 等）。
+  （`test-doc-numbers.rs` 等。互換 `.sh` 併存）。
 - `deploy/`: systemd unit / timer / `/etc/cron.d` テンプレート。
 - `docs/`: 設計書・ADR・Runbook・棚卸し（`docs/TASK_INVENTORY.md` 等）。
 
@@ -54,7 +54,7 @@ generated:
   提供しない。
 - DB 内ハッシュ連鎖は第三者検証可能な監査ではない。監査要件として扱わない。
 - Markdown は `.markdownlint-cli2.jsonc`（行長 120 文字、OKF frontmatter）と
-  `scripts/test-doc-numbers.sh` に準拠する。
+  `scripts/test-doc-numbers.rs`（互換: `.sh`）に準拠する。
 
 ## 検証
 
@@ -68,7 +68,7 @@ cargo test --locked
 cargo build -p client --target wasm32-unknown-unknown --locked
 cargo deny check licenses && cargo deny check advisories && cargo deny check bans sources
 npx --no-install markdownlint-cli2 "docs/**/*.md" ".amazonq/rules/**/*.md" "todo.md" "README.md" "index.md"
-bash scripts/test-doc-numbers.sh
+rust-script scripts/test-doc-numbers.rs  # 互換: bash scripts/test-doc-numbers.sh
 # デプロイ前ゲート: 本番相当の環境変数を注入して実行（秘密値は秘密管理基盤から）
 cargo run -p server --bin doctor -- --strict
 ```
