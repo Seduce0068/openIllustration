@@ -1830,10 +1830,12 @@ status: active
 - 2026-11-21 (swarm-limited mixed 第1イテレ): dogfood/ux/ops の新観点で実ユーザー導線を発掘。
   監査失敗後再取得・LOG OUT 導線・Search 即時検索・投票中ステータス・運用記述5件を完了。
   E2E 65→66件（auth 3件）。起動10/上限40。
+
 - 2026-11-21 完了（型・テスト先行）: JPKI所有証明の ProofOfPossession + 純粋署名検証 + 4テスト、
   E2E_PROJECTS条件付き選択関数 + 3テスト、VerifiedAgeAttribute 型と境界テスト、refresh_tokens
   RFC3339発行契約テスト、payment_orders正当複数注文の回帰固定。いずれも認証パス/DB制約へは未結線。
   起動累計14/上限40。E2E 66→69件。
+
 - 2026-11-21 進行中（外部仕様確定後に結線する項目）: JPKI所有証明の
   PresentationEnvelope型+純粋署名検証+フィクスチャ、E2E3ブラウザの条件付き選択関数、
   refresh_tokens の RFC3339 契約テスト、payment_orders の正当な複数注文の回帰固定、
@@ -1878,6 +1880,7 @@ status: active
 - 2026-11-20: AGE真偽値を1/true/0/falseのみへ絞りfail-open防止（yes/on/no/off拒否）、
   AGE_ENFORCEMENT_MODEの全受理値をエラー文言へ明記。cronラッパーの不正行/不正キーを
   行番号のみの固定文言へ（cronメールへの値漏洩防止）。
+
 - 2026-11-20: doc-numbersのCLI-01群名照合を双方向化（重複・欠落・非テストfn誤受理を検出）、
   HANDOFFのゲート件数を実測679件（common66/server536/client57/restore20）・E2E65件へ更新。
 
@@ -1908,6 +1911,7 @@ status: active
 
 - 2026-11-20: エラー本文スキーマ統一を却下クローズ（AppErrorは既に{"error":message}統一済み、
   code/message/status化はクライアントのbody.error依存を壊す破壊的変更で利益を上回らない）。
+
 - 2026-11-20: backup暗号文公開順序を修正（先に暗号文mv→平文rm）。公開失敗時に平文が残り、
   当日バックアップの完全喪失を防止。3経路（assert/mv/gpg）でオラクル検証。
 
@@ -1931,16 +1935,21 @@ status: active
   AppState FromRef 分割・ドメインエラー型導入（大規模リファクタで既存ゲートとのトレードオフ判断が必要）、
   finalize_report の運用者チェック（設計判断済み）、confidence=speculative の将来リスク
   （短い JWT_SECRET 露出、Merkle root 保存経路、ロールバック対応関係）は候補として保留。
+
 - セッション JWT の iss/aud 検証は「別途要件化」で未定義（DEC 判断 cần）、TrustedAttributeRequired の
   実入力経路は DEC-01 外部待ちのため既存未着手を維持。
 
 - 2026-11-18 時点: 作業ツリーはクリーンで、以下に「未コミット」とある記述は各作業当時の履歴。
   現行状態はすべてコミット済み（最新 `dd9aa7c`）。E2E 定義数は56件（12 spec）。
+
 - 詳細な残タスク棚卸しは `docs/TASK_INVENTORY.md`、レビュー履歴は `docs/REVIEW_REPORT.md`、
   未知タスク調査は `docs/UNKNOWN_TASKS_INVESTIGATION.md` を参照。
+
 - 本ファイルにはクロスレビューで統合・採用した項目を追記する。
+
 - P0 の R1-17 / R1-18 / R2-09 はコード上確定（Runtime Proof 済み）。
   他の項目はレポートの静的推論を含むため、着手時に事実確認する。
+
 - 今回の反映は未コミットの `server/src/lib.rs` / `oidc.rs` / `tests.rs` と
   `client/src/lib.rs` を grep した確定値に基づく。
   E2E 定義数40件は `e2e/tests/*.spec.ts` の `test()` 定義数を実測して確認した。
@@ -1951,34 +1960,35 @@ status: active
   拒否、`doctor` 警告文を session / refresh / OIDC state を含む表現へ更新。`__Host-`
   を常時使わない理由はコードコメントに明記。E2E 定義数は不変（変更はサーバー側のみ）。
   `docs/OPERATIONAL_POLICY.md:263` の `OIDC_COOKIE_SECURE` 説明は `0337d64` で更新済み（クローズ）。
+
 - 2026-11-20 (R5 / R4 採用指摘の反映): 採用分の OIDC 空値検証・doctor max_auth_age 整合・
   shutdown 2件・シェル2件・filechooser オラクルは全て既に `[x]` であり、該当する未着手は
   存在しなかった。本次で doctor 内訳の「＋設定検証3件」6箇所（TASK_INVENTORY 3箇所 /
   TEST_SPECIFICATION 2箇所 / 本ファイル`:22` の 40→43 テスト）、CLI-01 設定判定テスト名
   34件目（`oidc_max_auth_age_mock_with_complete_oidc_warns_without_disclosing_value`）、
   backup-rotate の RETENTION_DAYS 境界（当時 36500 受理 / 36501・100000 拒否。
-   R14 で上限を 20000 へ変更済み、末尾メモ参照）を反映。
+  R14 で上限を 20000 へ変更済み、末尾メモ参照）を反映。
   未対応のまま残すもの（本次で確認した未着手）: `doctor --strict` のデプロイ前ゲート
   組み込み（`:239`）、backup-rotate の verify_audit_log と暗号化後復号検証の追加
   （`:241`、チェックボックス表記が `- []` で不正）、`doctor --strict --help` 併用の
   他CLI整合（`:368`）。
 
 - 2026-11-20 (R14 / ops-docs 発掘3件の反映): `scripts/backup-rotate.sh` の
-   `RETENTION_DAYS` 上限を 36500 → 20000 日へ変更。旧上限では
-   `cutoff = now - 36500*86400` が負になり `mtime < cutoff` が常に false で
-   古い世代が削除されない（fail-open）ため、`now/86400` より小さい値へ制限し、
-   cutoff が非正になる場合も明示拒否する防御チェックを追加。境界は
-   「20000 受理 / 20001・100000 拒否」へ更新し、上限値で mtime を 1970 年代に
-   設定した古い世代が実際に prune されるテストを追加。定数・テスト・
-   `docs/BACKUP_RESTORE_RUNBOOK.md` の記載をすべて整合させた（上記の
-   36500 は R5 当時の履歴）。`scripts/test-backup-rotate.sh` の実測は
-   `expect_failure` 28件＋`expect_success` 12件=40件（4fb80e0 で root 不一致オラクル1件を追加、
-   R14 時点は 27＋12=39件）。`docs/TASK_INVENTORY.md:481` / `docs/HANDOFF.md:262` の
-   「5件・5件」を是正。
-   `docs/OPERATIONAL_POLICY.md:265` の `PINATA_JWT` を本番必須・実トークン必須
-   （未設定/空/空白/mock_jwt 前後空白含むは起動拒否、`doctor` の `production`
-   カテゴリで診断）へ更新し `docs/DETAILED_DESIGN.md:123` と整合。
-   今回の発掘分は3件すべて対応済みで、新たな未着手はなし。
+  `RETENTION_DAYS` 上限を 36500 → 20000 日へ変更。旧上限では
+  `cutoff = now - 36500*86400` が負になり `mtime < cutoff` が常に false で
+  古い世代が削除されない（fail-open）ため、`now/86400` より小さい値へ制限し、
+  cutoff が非正になる場合も明示拒否する防御チェックを追加。境界は
+  「20000 受理 / 20001・100000 拒否」へ更新し、上限値で mtime を 1970 年代に
+  設定した古い世代が実際に prune されるテストを追加。定数・テスト・
+  `docs/BACKUP_RESTORE_RUNBOOK.md` の記載をすべて整合させた（上記の
+  36500 は R5 当時の履歴）。`scripts/test-backup-rotate.sh` の実測は
+  `expect_failure` 28件＋`expect_success` 12件=40件（4fb80e0 で root 不一致オラクル1件を追加、
+  R14 時点は 27＋12=39件）。`docs/TASK_INVENTORY.md:481` / `docs/HANDOFF.md:262` の
+  「5件・5件」を是正。
+  `docs/OPERATIONAL_POLICY.md:265` の `PINATA_JWT` を本番必須・実トークン必須
+  （未設定/空/空白/mock_jwt 前後空白含むは起動拒否、`doctor` の `production`
+  カテゴリで診断）へ更新し `docs/DETAILED_DESIGN.md:123` と整合。
+  今回の発掘分は3件すべて対応済みで、新たな未着手はなし。
 
 - 2026-11-20 (R5 / R4 採用指摘の反映): `doctor --strict` への `AUDIT_EXPECT_ROOT`
   警告追加は 2026-11-20 対応済み。`doctor` に独立カテゴリ `audit_expect_root` を追加し

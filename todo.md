@@ -44,7 +44,6 @@ status: current
   不正行 fail-fast（v1 タグ移動は破壊的操作で事前承認が必要）またはローカル pre-commit フック
   （仕様変更で事前合意が必要）。今回は未実施。詳細は
   [TASK_INVENTORY.md](docs/TASK_INVENTORY.md) §5 の `[未検証]` 項目を参照。
-
 - [x] **鍵ローテーション手順を systemd 配布の秘密注入経路へ結線** — 2026-11-28 対応済み。
   根拠 `docs/KEY_ROTATION_RUNBOOK.md:78,82,96-97` / `deploy/openillustration.service:25-30` / d3-OPS / 高。
   `server.env`（0600）更新 → doctor --strict（開発フラグ明示 unset） → `systemctl restart` →
@@ -68,7 +67,6 @@ status: current
   `e2e/global-setup.ts:24-27` / d1-CI / 中。global-setup は sanitizeForLog を通すが、こちらは
   `head -c 20000` で無サニタイズ。フォーム入力の機微値が CI ログへ残る可能性。制御文字除去と長さ制限、
   またはアーカイブのみへ残す対応を選択。
-
 - [x] **LOG OUTのrefresh Cookie失効を修正** — 2026-11-22 実装済み（`credentials: Include`）。E2Eはlocalhost/127.0.0.1別ホストのためCookie送信は未検証、同一サイト構成で検証可能な旨を記録。
 - [x] **未適用マイグレーションのカーソルを閉じてからBEGIN** — 根拠 `server/src/migration.rs:283` / review R2-ER / high。
 - [x] **auth_verify失効閾値削除をDB正本先行へ** — 根拠 `server/src/lib.rs:2936` / review R2-ER / high。
@@ -96,7 +94,6 @@ status: current
 - [x] **ファイル選択のタブ停止を1つへ** — 根拠 `client/src/lib.rs:3086` / discovery R5-VU / 中。
 - [x] **warn_history_update_onceをdev-consoleゲートへ** — 根拠 `client/src/lib.rs:1502` / discovery R5-VU / 中。
 - [x] **エラー文言の日英混在を統一方針化** — 根拠 `client/src/lib.rs:2328` / discovery R5-VU / 中。
-
 - [x] **AGE_* 非UTF-8をfail-closed化（env分類器へ統一）**
   — 根拠 `common/src/age.rs:110` / `server/src/bin/doctor.rs:440` / review R1-AR+R2-ER / high。
   std::env::var(key).ok() が NotUnicode を None 化し明示設定必須・信頼属性必須を解除し得る。
@@ -111,7 +108,6 @@ status: current
   監査ログ追加以後の root 再取得・世代保存・リストア時選択の手順が無く毎日のバックアップが失敗し得る。
 - [x] **prepare-distribution.shの出力先検証を回帰テストへ** — 根拠 `scripts/test-prepare-distribution.sh` / discovery R3-TQ / high。
   '..'成分・repo_root置換・jq/cargo欠落・INT/TERMrollback・旧成果物削除失敗が未検証。
-
 - [x] **リモートDBでJWT失効がメモリに閉じ込められる問題を是正** — 根拠 `server/src/lib.rs` AuthClaims抽出器 / review R1-AR / 重大度 high。
   revoked_sessions/revoked_subs_before がプロセス内のみで、複数インスタンス構成では logout/BAN が他インスタンスへ波及しない。
   DB照会または単一インスタンス強制でfail-closedにする。
@@ -125,7 +121,7 @@ status: current
   成功はrole=statusのまま、失敗時のみrole=alert専用領域へ。E2E既存2件内へアサーション、69件維持。
 - [x] **maxlengthをUTF-8バイト基準へ**
   — 根拠 `client/src/lib.rs` REPORT_REASON_MAX_LEN 等 / `server/src/lib.rs` validate_content_metadata / discovery R5-VU
-    重大度 high。
+  重大度 high。
   ブラウザmaxlengthはUTF-16 code unitsでサーバはUTF-8バイト。日本語67文字超で400になる。
   TextEncoderでバイト数ゲートするかサーバをUnicode文字数へ。E2E既存2件内へ日本語ケース、69件維持。
 - [x] **定期バックアップとinstance.lockの衝突を解消**
@@ -138,7 +134,7 @@ status: current
   主体識別子とし、birthdate/country は年齢判定専用に留める。
 - [x] **非 UTF-8 環境変数を fail-closed 起動拒否へ**
   — 根拠 `server/src/lib.rs` bool_env_at_startup / `server/src/oidc.rs` validate_oidc_config_with / review R2-ER
-    重大度 high。
+  重大度 high。
   `std::env::var` の Err を全て「未設定」として飲み込み、NotUnicode が起動拒否をすり抜ける。
   `var_os` で None と非 UTF-8 を区別し、doctor/per-request 読込も同じ lookup 契約へ統一する（値は非エコー）。
 - [x] **DATABASE_URL のサーバー既定をfail-closed化しdoctor診断を追加**
@@ -202,7 +198,6 @@ P0（本番公開前に解消すべきセキュリティ／データ完全性）
   `e2e/tests/moderation.spec.ts:73` / R1-UX02 / 重大度 high。
   2026-11-21 対応: ADR-0004 の「7日後確定・自動BANなし」に合わせラベルと E2E アサーションを更新。
   E2E 件数69件は不変。
-
 - [x] 年齢ゲートの OIDC バイパスを遮断（R1-17、2026-11-18 未コミット対応）: callback / refresh が
   共通ゲート `ensure_age_policy_configured` を state / Cookie の消費前に呼び、
   `TrustedAttributeRequired` と `ConfigurationRequired`（実効値から導出した
@@ -255,7 +250,6 @@ P0（本番公開前に解消すべきセキュリティ／データ完全性）
 - [ ] **署名鍵漏えい時の sub 失効手順を実行可能化** — 根拠 `docs/KEY_ROTATION_RUNBOOK.md:103-105` /
   `docs/HANDOFF.md:351` / `server/src/lib.rs:5619-5622` / d3-OPS / 中。書き込み経路は BAN/back-channel のみで
   任意 sub を失効させる CLI が無い。SQL 例（unix 秒・前進のみ UPSERT）または専用 CLI を追加。
-
 - [x] **投票一覧取得失敗時に古い通報を表示し投票ボタンを有効にしない** — 根拠 `client/src/lib.rs:3529` / discovery R5-VU / 中。
 - [x] **監査タイムラインを再オープン時に再取得** — 根拠 `client/src/lib.rs:2597` / discovery R5-VU / 中。
 - [x] **アップロード送信中のファイル差し替えを防止** — 根拠 `client/src/lib.rs:3056` / discovery R5-VU / 中。
@@ -277,7 +271,6 @@ P0（本番公開前に解消すべきセキュリティ／データ完全性）
 - [x] **auth.spec.ts refreshモックをVerifyResponse契約へ** — 根拠 `e2e/tests/auth.spec.ts:84` / review R1-AR / 低（前ラウンド対応済み・完了扱いで記録）。
 - [x] **doctor OIDC_COOKIE_SECURE警告文からsession Cookie言及を削除** — 根拠 `server/src/bin/doctor.rs:414` / review R1-AR / 低。
 - [x] **E2E失敗側refreshモックを共有ヘルパへ** — 根拠 `e2e/tests/*.spec.ts` / review R1-AR / 低。
-
 - [x] **auth_verifyのBANチェックを原子的化** — 根拠 `server/src/lib.rs:3015` / review R2-ER / 中。
   BANチェックとiat採番が別時点で、同時BANを新規JWTがすり抜ける。
 - [x] **CI shellcheck契約記述を統一** — 根拠 `.github/workflows/ci.yml:65` / review R4 / 中。
@@ -292,7 +285,6 @@ P0（本番公開前に解消すべきセキュリティ／データ完全性）
 - [x] **E2E test()抽出をコメント除外へ堅牢化** — 根拠 `scripts/test-doc-numbers.sh:30` / discovery R3-TQ / 低。
 - [x] **UNKNOWN_TASKS R1-05の古い根拠を更新** — 根拠 `docs/UNKNOWN_TASKS_INVESTIGATION.md:57` / review R4 / 低（対応済み・完了扱いで記録）。
 - [x] **client/Cargo.tomlのuuidコメント訂正** — 根拠 `client/Cargo.toml:35` / review R1-AR / 低（対応済み・完了扱いで記録）。
-
 - [x] **リフレッシュトークン回転をアトミック化** — 根拠 `server/src/oidc.rs:1384` / review R2-ER / 中。
   消費コミット後にbanチェック・発行が失敗すると旧トークン消費済み・新規未発行でファミリ失効する。
 - [x] **OIDC_MAX_AUTH_AGE_SECSに上限を設定** — 根拠 `server/src/oidc.rs:42` / review R2-ER / 中。
@@ -321,7 +313,6 @@ P0（本番公開前に解消すべきセキュリティ／データ完全性）
 - [x] **全文検索/sha3保留/iss-aud要件を棚卸しへ追記**
   — 根拠 `docs/DETAILED_DESIGN.md:587` / `docs/HANDOFF.md:341` / `todo.md:872` / discovery / 低。
 - [x] **request_idと4xx本文のオラクルを仕様へ** — 根拠 `docs/TEST_SPECIFICATION.md` / discovery R3-TQ / 低。
-
 - [x] **AUDIT_EXPECT_ROOTをサーバ起動ゲートへ**
   — 根拠 `server/src/bin/doctor.rs` / `server/src/lib.rs` production_config_errors / review R1-CF / 中。
   doctor --strict独自必須で起動は未設定のまま通る。hex検証をproduction_config_errorsへ追加するか「推奨」へ格下げ。
@@ -331,7 +322,7 @@ P0（本番公開前に解消すべきセキュリティ／データ完全性）
   3クエリが別トランザクションで並行書き込みとスナップショット不一貫。me_exportと境界を統一。
 - [x] **TZ判定・PINATA_JWT分類の単一情報源化**
   — 根拠 `server/src/bin/doctor.rs` policy_fixed_offset再実装 / `server/src/lib.rs` production_config_errors / review R1-CF
-    中。
+  中。
 - [x] **/auth/refreshのOrigin検証とnullオリジン拒否**
   — 根拠 `server/src/oidc.rs` refresh / `server/src/lib.rs` is_origin_shape / review R3-AU / 中。
   credentialed CORSと組み合わせ別オリジンからJWT再発行の余地。Sec-Fetch-Site/Origin照合、null明示拒否。
@@ -345,7 +336,7 @@ P0（本番公開前に解消すべきセキュリティ／データ完全性）
 - [x] **CIへシェル静的ゲート(bash -n/shellcheck/shfmt)を追加** — 根拠 `.github/workflows/ci.yml:47` / review R5-CI / 中。
 - [x] **脆弱性受容件数11/12不一致とADR状態記述を是正**
   — 根拠 `docs/SECURITY_ADVISORIES.md:22` / `docs/DOCUMENT_STATUS.md:39` / `README.md:26` / review R5-DC + discovery R5
-    中。
+  中。
 - [x] **/mod/reports と finalize へ運用者認可を追加** — 根拠 `server/src/lib.rs` list_reports / finalize_report / review R3-AU / 中。
   任意の認証済みユーザーが通報キュー閲覧と確定を実行でき、運用判断を代行できる。
   `require_moderation_operator` を ban_user と同じ位置で呼ぶ（スケジューラ専用なら別トークン分離）。
@@ -361,7 +352,7 @@ P0（本番公開前に解消すべきセキュリティ／データ完全性）
   warn のみで起動継続。本番相当でエラー化するか現状維持を裁定し、コードコメントと運用方針へ明記。
 - [x] **Runbook のテスト数と export E2E 記述を実測へ**
   — 根拠 `docs/BACKUP_RESTORE_RUNBOOK.md`, `docs/AUDIT_EXPORT_RUNBOOK.md`, `docs/TEST_SPECIFICATION.md` / review R5-DC
-    中。
+  中。
   verify_backup 17→19、verify_audit_export 17→20、export E2E「2/2 pass」→3件。doc-numbers 照合対象外。
 - [x] **CI の deny ゲートへ bans/sources を追加**
   — 根拠 `.github/workflows/ci.yml:40-42`, `deny.toml` / review R3-DE + discovery R4-DP / 中。
@@ -411,7 +402,6 @@ P1（本番運用の健全性）:
 - [x] **マイグレーション SQL 分割器を quote 対応へ** — 根拠 `server/src/migration.rs:204-271` / R1-ST04 / 中。
   2026-11-21 対応: `split_statements` を新設し single/double quote と行コメントを認識。
   クォート内の `;` / `--` を保持、チェックサムと既存 migration 001-013 は不変。回帰2テストを追加。
-
 - [x] 認証・アップロード・注文作成へレート制限と同時実行上限を導入（R4-02、2026-11-18 対応済み）
 - [x] OIDC HTTP タイムアウト設定キーを追加（R4-03、2026-11-18 対応済み）
 - [x] `/auth/login` を `ALLOW_MOCK_AUTH` でゲートし設計書と実装を整合（C2 / R1-21、2026-11-17 対応済み）
@@ -438,16 +428,16 @@ P1（本番運用の健全性）:
 - [x] `doctor --strict` の警告対象へ `ALLOW_IPV4_LOCALHOST` / `TRUSTED_PROXY_CIDRS` を追加
   （2026-11-18 対応済み・未コミット、11→13カテゴリ・20→24テスト、CLI-01 / CFG-01）
 - [x] `/me/export` の12表読み取りを単一の読み取りトランザクション化（2026-11-18 対応済み・未コミット、
-   EXPORT-09 / EXPORT-10）: `BEGIN DEFERRED` で包み、`debug_assert!(!db.is_autocommit())` と明示
-   `tx.commit()` を追加。別接続の未コミット BAN 書き込み下で書き込み前の単一時点スナップショットを
-   返す検証を含むサーバー側テスト2件。E2E は40件のまま
+  EXPORT-09 / EXPORT-10）: `BEGIN DEFERRED` で包み、`debug_assert!(!db.is_autocommit())` と明示
+  `tx.commit()` を追加。別接続の未コミット BAN 書き込み下で書き込み前の単一時点スナップショットを
+  返す検証を含むサーバー側テスト2件。E2E は40件のまま
 - [x] 監査タイムラインの理由マスク（2026-11-18 対応済み・未コミット、AUDIT-03）:
-   `get_content_audit` が `reason` に `summarize_reason` を適用し、ハッシュ検証用の `entry_hash`
-   は DB の生値を維持。DB 全文も不変。サーバー側テスト1件
+  `get_content_audit` が `reason` に `summarize_reason` を適用し、ハッシュ検証用の `entry_hash`
+  は DB の生値を維持。DB 全文も不変。サーバー側テスト1件
 - [x] 投票署名を v2 化（2026-11-18 対応済み・未コミット、MOD-12）:
-   `moderation_vote_message_v2` が `domain: "moderation-vote-v2"` / `report_id` / `result` /
-   `juror_hash` を署名対象とし、`mod_vote` は v2 のみ受理。旧形式署名と別投票者向け署名の
-   転用は401拒否。ADR-0004 の決定事項として追記、サーバー側テスト4件
+  `moderation_vote_message_v2` が `domain: "moderation-vote-v2"` / `report_id` / `result` /
+  `juror_hash` を署名対象とし、`mod_vote` は v2 のみ受理。旧形式署名と別投票者向け署名の
+  転用は401拒否。ADR-0004 の決定事項として追記、サーバー側テスト4件
 - [x] 主要画面に実サーバー認証を使うスモーク E2E を1本追加（C1、2026-11-17 対応済み）
 
 ### 優先度: 低
@@ -461,12 +451,10 @@ P1（本番運用の健全性）:
 - [ ] **エラー詳細文言のコントラストを計測・是正** — 根拠 `client/src/lib.rs:3769,3781,3799,3808,3814` / d3-OPS / 中。
   `text-gray-500` ＋ `text-[8px]` は黒背景で約 4.3:1 と WCAG 1.4.3 の 4.5:1 を下回る可能性。
   `text-gray-400` 以上へ変更し、実背景で計測して axe/E2E にアサーション追加。
-
 - [x] **k-匿名性の要否を裁定 — 却下（2026-11-22）** — 根拠 `todo.md:709` / discovery R5-VU / 保留(speculative)。
   公開集計の小セル推論（review R3-AU medium）と同一課題。ADR-0008と照らして採用/却下を決定。
   裁定メモ: 未リリースで小規模デプロイの想定はない。ADR-0008 の公開範囲はホワイトリストの集計値のみで、
   個別情報（CID / `user_hash` / 理由本文・要約 / 個別行）は既に除外済み。必要になった場合は Level 1（受入）で再評価。
-
 - [x] **E2E解析失敗フェーズを既存2件へ統合** — 根拠 `e2e/tests/export.spec.ts` / `e2e/tests/moderation.spec.ts` / discovery R4 / 低。
   EXPORT-11(不正JSON)とREPORTS-ERR(型壊れJSON)を既存test内へ。69件維持。
 - [x] **ADR-0011の3層計測と実装の差分を解消** — 根拠 `docs/adr/ADR-0011` / `e2e/tests/metrics.spec.ts` / discovery R5 / 低。
@@ -496,7 +484,6 @@ P2（品質・保守・プロダクト拡張）:
   `server/src/lib.rs:361-375,2169` / R3-FG01,FG02 / 低。実装済みだと仕様から見えない。
 - [x] **支援オーバーレイをタッチ到達可能へ / UTC 日時をローカライズ / スキップリンク追加** — 根拠
   `client/src/lib.rs:1800-1808,1859,949-987` / R1-UX05,UX06,UX10 / 低。WCAG 2.1.1 / 2.4.1 観点。
-
 - [x] 現行状態を謳う設計・状態ドキュメントを更新（C4 / R2-17〜R2-21、2026-11-18 対応済み）
 - [x] セキュリティ勧告の受容根拠を RS256 本番署名に合わせて再評価（C6、2026-11-18 対応済み）
 - [x] firefox / webkit プロジェクトを追加し Chrome 固定を解消（R3-09、2026-11-18 対応済み・オプトイン）
@@ -550,10 +537,10 @@ P2（品質・保守・プロダクト拡張）:
 - [x] 年齢 property test の実効化（2026-11-18）: 2/29・不正日・未来日・全角・TZ境界を追加、
   独立オラクルを同語反復から実判定へ変更。国別しきい値は AgePolicy 責務として現行仕様を維持。
 - [x] 一覧の価格 NULL を購入不可0として返す（2026-11-18 対応済み・未コミット、CONTENT-10）:
-   `COALESCE(price, 0) AS price` で NULL 行も500にならず0を返す。サーバー側テスト1件
+  `COALESCE(price, 0) AS price` で NULL 行も500にならず0を返す。サーバー側テスト1件
 - [x] エクスポート解析失敗の固定文言表示（2026-11-18 対応済み・未コミット、EXPORT-11）:
-   `export_status_message` が解析失敗時に `エクスポート結果の解析に失敗しました。` を返し、
-   「0 件」成功表示へ落とさない。クライアント側単体テスト1件
+  `export_status_message` が解析失敗時に `エクスポート結果の解析に失敗しました。` を返し、
+  「0 件」成功表示へ落とさない。クライアント側単体テスト1件
 - [x] 型境界とビルドゲート（2026-11-18）: 注文のNULL価格を400へ統一、CSS側CDN参照と
   非数値nodeバージョンを拒否、trunk検証の静的回帰を追加。E2E 56件。
   ※ 本番投票は実JPKI署名が未実装のため現状401（外部要因DEC-01）。
@@ -840,25 +827,25 @@ P2（品質・保守・プロダクト拡張）:
   TASK_INVENTORY へ記載。E2E は40件のまま。frontmatter 日時は `date` 実測値へ更新。
   git commit/push は親エージェントが実施。
 - [x] 年齢ゲート共通化・TZ ローカル日付・`/me/export` 読み取りトランザクションのドキュメント反映
-   （2026-11-18）: 実コードを grep して確定した値のみを DETAILED_DESIGN / AGE_VALIDATION_POLICY /
-   OPERATIONAL_POLICY / TEST_SPECIFICATION / TASK_INVENTORY へ記載。新規テスト5件は
-   AGE-03 / AGE-04 / EXPORT-09 / EXPORT-10 の各ゲートへ反映し、E2E 定義は40件のまま。
-   frontmatter 日時は `date` 実測値へ更新。git commit/push は親エージェントが実施。
+  （2026-11-18）: 実コードを grep して確定した値のみを DETAILED_DESIGN / AGE_VALIDATION_POLICY /
+  OPERATIONAL_POLICY / TEST_SPECIFICATION / TASK_INVENTORY へ記載。新規テスト5件は
+  AGE-03 / AGE-04 / EXPORT-09 / EXPORT-10 の各ゲートへ反映し、E2E 定義は40件のまま。
+  frontmatter 日時は `date` 実測値へ更新。git commit/push は親エージェントが実施。
 - [x] 監査マスク・投票署名 v2・価格 NULL・エクスポート解析のドキュメント反映（2026-11-18）:
-   実コード（`server/src/lib.rs` / `server/src/tests.rs` / `client/src/lib.rs`）を grep して確定した
-   値のみを DETAILED_DESIGN / OPERATIONAL_POLICY / TEST_SPECIFICATION / TASK_INVENTORY /
-   ADR-0004 へ記載。新規テスト7件（監査マスク1件・投票 v2 4件・価格 NULL 1件・クライアント解析1件）は
-   AUDIT-03 / MOD-12 / CONTENT-10 / EXPORT-11 の各ゲートへ反映し、E2E 定義は40件のまま。
-   frontmatter 日時は `date` 実測値へ更新。git commit/push は親エージェントが実施。
+  実コード（`server/src/lib.rs` / `server/src/tests.rs` / `client/src/lib.rs`）を grep して確定した
+  値のみを DETAILED_DESIGN / OPERATIONAL_POLICY / TEST_SPECIFICATION / TASK_INVENTORY /
+  ADR-0004 へ記載。新規テスト7件（監査マスク1件・投票 v2 4件・価格 NULL 1件・クライアント解析1件）は
+  AUDIT-03 / MOD-12 / CONTENT-10 / EXPORT-11 の各ゲートへ反映し、E2E 定義は40件のまま。
+  frontmatter 日時は `date` 実測値へ更新。git commit/push は親エージェントが実施。
 - [x] 敵対的レビュー指摘（期限 TOCTOU・旧設計記述）の対応（2026-11-18）:
-   `verify_order` が検証 I/O 完了後に tx 内の最新 `expires_at` を再判定し、期限切れなら
-   EXPIRED 更新をコミットして400を返す（FINALIZED へ進ませない）。回帰テスト
-   `test_payment_verify_rechecks_expiry_after_verification` を追加し、再判定削除の mutation で
-   失敗することを確認（一時変更は復元・sha256 一致）。DETAILED_DESIGN / TEST_SPECIFICATION の
-   旧設計の無ロック記述を現行実装（`begin_write_tx`）へ是正し、直近の5テスト
-   （export lock 1・決済期限2・固定アドレス2）と新規テストを TEST_SPECIFICATION へ反映。
-   TASK_INVENTORY も対応済みへ更新。E2E 件数は37件で統一（旧表記を是正）。
-   frontmatter 日時は `date` 実測値へ更新。git commit/push は親エージェントが実施。
+  `verify_order` が検証 I/O 完了後に tx 内の最新 `expires_at` を再判定し、期限切れなら
+  EXPIRED 更新をコミットして400を返す（FINALIZED へ進ませない）。回帰テスト
+  `test_payment_verify_rechecks_expiry_after_verification` を追加し、再判定削除の mutation で
+  失敗することを確認（一時変更は復元・sha256 一致）。DETAILED_DESIGN / TEST_SPECIFICATION の
+  旧設計の無ロック記述を現行実装（`begin_write_tx`）へ是正し、直近の5テスト
+  （export lock 1・決済期限2・固定アドレス2）と新規テストを TEST_SPECIFICATION へ反映。
+  TASK_INVENTORY も対応済みへ更新。E2E 件数は37件で統一（旧表記を是正）。
+  frontmatter 日時は `date` 実測値へ更新。git commit/push は親エージェントが実施。
 
 ## メモ
 
