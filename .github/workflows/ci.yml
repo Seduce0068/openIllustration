@@ -43,7 +43,7 @@ jobs:
       # ブラウザ依存: Playwright 1.60 は runner の OS で install-deps 非対応のため、
       # Chrome 158 / Firefox / WebKit に必要な library を apt_packages で明示導入する。
       # 不足 .so は browserType.launch エラーから列挙し dpkg -S で包名を特定、
-      # runner の apt リポジトリ（noble main/universe）で全名の実在を確認済み。
+      # runner の apt リポジトリ（resolute main/universe）で全名の実在を確認済み。
       # 共有ワークフローは apt_packages を行単位でしか分割しない（行内の空白は除去される）ため、
       # 1 行 1 パッケージの改行区切りで渡す。空白区切りにすると全パッケージが 1 語に連結されて失敗する。
       apt_packages: |
@@ -67,7 +67,7 @@ jobs:
         libsecret-1-0
         libwoff1
         libgles2
-        libx264-164
+        libx264-165
       # Chrome 上限: ランナーの Chrome を自動更新した際は検証済み major へ追随させる。
       # 注意: env_vars は $GITHUB_ENV へそのまま書き出されるため KEY=VALUE 行のみ置く（コメント行は job 失敗）。
       env_vars: |
