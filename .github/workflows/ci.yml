@@ -30,7 +30,7 @@ permissions:
 
 jobs:
   gates:
-    uses: Seduce0068/workflows/.github/workflows/rust-gates.yml@88e1b25b9f89a88a53844e87c20e527bea98142a # v1
+    uses: Seduce0068/workflows/.github/workflows/rust-gates.yml@ebbd5615178288be31bd05eeee7e087804ca999e # v1
     with:
       warn_rs_bytes: 45000
       max_rs_bytes: 49999
@@ -41,9 +41,9 @@ jobs:
       # systemd: systemd-analyze verify による deploy unit 構文ゲート用。
       # betterleaks は固定版リリース tarball を直接取得するため go は不要（ADR-0013 P3）。
       # ブラウザ依存: Playwright 1.60 は runner の OS で install-deps 非対応のため、
-      # Chrome 158 / Firefox / WebKit に必要な library を apt_packages で明示導入する。
+      # Chrome 159 / Firefox / WebKit に必要な library を apt_packages で明示導入する。
       # 不足 .so は browserType.launch エラーから列挙し dpkg -S で包名を特定、
-      # runner の apt リポジトリ（noble main/universe）で全名の実在を確認済み。
+      # runner の apt リポジトリ（resolute main/universe）で全名の実在を確認済み。
       # 共有ワークフローは apt_packages を行単位でしか分割しない（行内の空白は除去される）ため、
       # 1 行 1 パッケージの改行区切りで渡す。空白区切りにすると全パッケージが 1 語に連結されて失敗する。
       apt_packages: |
@@ -67,14 +67,14 @@ jobs:
         libsecret-1-0
         libwoff1
         libgles2
-        libx264-164
+        libx264-165
       # Chrome 上限: ランナーの Chrome を自動更新した際は検証済み major へ追随させる。
       # 注意: env_vars は $GITHUB_ENV へそのまま書き出されるため KEY=VALUE 行のみ置く（コメント行は job 失敗）。
       env_vars: |
         JWT_SECRET=ci_test_secret_for_ci_0123456789abcdef
         ALLOW_MOCK_AUTH=1
         ALLOW_IPV4_LOCALHOST=1
-        MAX_CHROME_MAJOR=158
+        MAX_CHROME_MAJOR=159
       # 共通ワークフローは -D warnings を先頭に付けるが、ローカル検証ループと
       # 同じ引数を明示する（重複しても無害）。
       clippy_args: "-D warnings -A clippy::module-inception -D clippy::undocumented_unsafe_blocks"
@@ -327,6 +327,6 @@ jobs:
 
   lint-gates:
     if: github.event_name == 'pull_request'
-    uses: Seduce0068/workflows/.github/workflows/lint-gates.yml@88e1b25b9f89a88a53844e87c20e527bea98142a # v1
+    uses: Seduce0068/workflows/.github/workflows/lint-gates.yml@ebbd5615178288be31bd05eeee7e087804ca999e # v1
     with:
       mode: diff
