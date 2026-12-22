@@ -41,7 +41,7 @@ jobs:
       # systemd: systemd-analyze verify による deploy unit 構文ゲート用。
       # betterleaks は固定版リリース tarball を直接取得するため go は不要（ADR-0013 P3）。
       # ブラウザ依存: Playwright 1.60 は runner の OS で install-deps 非対応のため、
-      # Chrome 158 / Firefox / WebKit に必要な library を apt_packages で明示導入する。
+      # Chrome 159 / Firefox / WebKit に必要な library を apt_packages で明示導入する。
       # 不足 .so は browserType.launch エラーから列挙し dpkg -S で包名を特定、
       # runner の apt リポジトリ（resolute main/universe）で全名の実在を確認済み。
       # 共有ワークフローは apt_packages を行単位でしか分割しない（行内の空白は除去される）ため、
@@ -74,7 +74,7 @@ jobs:
         JWT_SECRET=ci_test_secret_for_ci_0123456789abcdef
         ALLOW_MOCK_AUTH=1
         ALLOW_IPV4_LOCALHOST=1
-        MAX_CHROME_MAJOR=158
+        MAX_CHROME_MAJOR=159
       # 共通ワークフローは -D warnings を先頭に付けるが、ローカル検証ループと
       # 同じ引数を明示する（重複しても無害）。
       clippy_args: "-D warnings -A clippy::module-inception -D clippy::undocumented_unsafe_blocks"
