@@ -1,0 +1,151 @@
+fsl 5
+// Grounded in docs/adr/ADR-0004-moderation-procedure.md (single report voting & deadline finalization).
+spec ModerationProcedure {
+  entity UserId
+  number VoteCount
+  const QUORUM = 3
+
+  enum VoteChoice {
+    NoVote, VoteApprove, VoteReject
+  }
+
+  enum ReportOutcome {
+    Open, DismissedApproved, ConcludedApproved, ConcludedRejected
+  }
+
+  state {
+    author: UserId,
+    authenticated: Map<UserId, Bool>,
+    banned: Map<UserId, Bool>,
+    vote: Map<UserId, VoteChoice>,
+    approve_count: VoteCount,
+    reject_count: VoteCount,
+    deadline_reached: Bool,
+    outcome: ReportOutcome
+  }
+
+  init {
+    approve_count = 0
+    reject_count = 0
+    deadline_reached = false
+    outcome = Open
+    forall u: UserId {
+      vote[u] = NoVote
+    }
+  }
+
+  @requirement("ADR-0004-1", "JPKI認証済み・非BAN・非投稿者・未投票のユーザのみ期限内にApprove投票できる")
+  action cast_approve(u: UserId) {
+    requires outcome == Open
+    requires deadline_reached == false
+    requires authenticated[u] == true
+    requires banned[u] == false
+    requires u != author
+    requires vote[u] == NoVote
+    vote[u] = VoteApprove
+    approve_count = approve_count + 1
+  }
+
+  @requirement("ADR-0004-1", "JPKI認証済み・非BAN・非投稿者・未投票のユーザのみ期限内にReject投票できる")
+  action cast_reject(u: UserId) {
+    requires outcome == Open
+    requires deadline_reached == false
+    requires authenticated[u] == true
+    requires banned[u] == false
+    requires u != author
+    requires vote[u] == NoVote
+    vote[u] = VoteReject
+    reject_count = reject_count + 1
+  }
+
+  @requirement("ADR-0004-2", "投票期間（7日）の満了を記録する")
+  action reach_deadline() {
+    requires deadline_reached == false
+    deadline_reached = true
+  }
+
+  @requirement("ADR-0004-3", "期限到達後に3票未満なら通報を棄却しApprovedへ復帰する")
+  action finalize_quorum_unmet() {
+    requires outcome == Open
+    requires deadline_reached == true
+    requires approve_count + reject_count < QUORUM
+    outcome = DismissedApproved
+  }
+
+  @requirement("ADR-0004-5", "期限到達後に3票以上かつReject>=Approve（同数含む）ならRejectedで確定する")
+  action finalize_rejected() {
+    requires outcome == Open
+    requires deadline_reached == true
+    requires approve_count + reject_count >= QUORUM
+    requires reject_count >= approve_count
+    outcome = ConcludedRejected
+  }
+
+  @requirement("ADR-0004-4", "期限到達後に3票以上かつApprove>RejectならApprovedで確定する")
+  action finalize_approved() {
+    requires outcome == Open
+    requires deadline_reached == true
+    requires approve_count + reject_count >= QUORUM
+    requires approve_count > reject_count
+    outcome = ConcludedApproved
+  }
+
+  @requirement("ADR-0004-1", "approve_countは常にVoteApprove票数と一致する")
+  invariant ApproveCountConservation {
+    approve_count == count(u: UserId where vote[u] == VoteApprove)
+  }
+
+  @requirement("ADR-0004-1", "reject_countは常にVoteReject票数と一致する")
+  invariant RejectCountConservation {
+    reject_count == count(u: UserId where vote[u] == VoteReject)
+  }
+
+  @requirement("ADR-0004-1", "投稿者・未認証・BAN済み利用者は投票を持たない")
+  invariant OnlyEligibleUsersVoted {
+    forall u: UserId {
+      vote[u] != NoVote => (authenticated[u] and banned[u] == false and u != author)
+    }
+  }
+
+  @requirement("ADR-0004-4", "期限到達前に通報が確定することはない")
+  invariant NeverConcludedBeforeDeadline {
+    outcome != Open => deadline_reached == true
+  }
+
+  @requirement("ADR-0004-5", "ConcludedApprovedは定足数達成かつApprove>Rejectのときのみ成立する")
+  invariant ApprovedRequiresStrictMajority {
+    outcome == ConcludedApproved => (approve_count + reject_count >= QUORUM and approve_count > reject_count)
+  }
+
+  @requirement("ADR-0004-5", "ConcludedRejectedは定足数達成かつReject>=Approveのときのみ成立する")
+  invariant RejectedRequiresQuorumAndTieOrMore {
+    outcome == ConcludedRejected => (approve_count + reject_count >= QUORUM and reject_count >= approve_count)
+  }
+
+  @requirement("ADR-0004-4", "一度確定した通報の結果は変更されない")
+  trans OutcomeIsTerminal {
+    old(outcome) != Open => outcome == old(outcome)
+  }
+
+  @requirement("ADR-0004-2", "期限到達フラグは巻き戻らない")
+  trans DeadlineIsMonotonic {
+    old(deadline_reached) => deadline_reached
+  }
+
+  reachable CanConcludeRejected {
+    outcome == ConcludedRejected
+  }
+
+  reachable CanConcludeApproved {
+    outcome == ConcludedApproved
+  }
+
+  reachable CanDismissBelowQuorum {
+    outcome == DismissedApproved
+  }
+}
+
+verify {
+  instances UserId = 4
+  values VoteCount = 0..4
+}

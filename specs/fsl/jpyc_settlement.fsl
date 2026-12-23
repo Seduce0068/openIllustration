@@ -1,0 +1,153 @@
+fsl 5
+// Grounded in docs/adr/ADR-0003-jpyc-settlement.md (JPYC settlement state machine).
+spec JpycSettlement {
+  entity OrderId
+
+  enum OrderStatus {
+    Pending, Detected, Confirming, Finalized, Failed, Mismatch, Expired
+  }
+
+  def valid_move(a: OrderStatus, b: OrderStatus) =
+    a == b
+    or (a == Pending and b == Detected)
+    or (a == Pending and b == Expired)
+    or (a == Detected and b == Confirming)
+    or (a == Detected and b == Failed)
+    or (a == Detected and b == Mismatch)
+    or (a == Confirming and b == Detected)
+    or (a == Confirming and b == Finalized)
+    or (a == Confirming and b == Failed)
+    or (a == Confirming and b == Mismatch)
+
+  state {
+    status: Map<OrderId, OrderStatus>,
+    wallet_bound: Map<OrderId, Bool>,
+    rpc_quorum: Map<OrderId, Bool>,
+    unlocked: Map<OrderId, Bool>
+  }
+
+  init {
+    forall o: OrderId {
+      status[o] = Pending
+      wallet_bound[o] = false
+      rpc_quorum[o] = false
+      unlocked[o] = false
+    }
+  }
+
+  @requirement("ADR-0003-3", "注文IDとnonce署名検証後にwallet_addressを注文へ結合する")
+  action bind_wallet(o: OrderId) {
+    requires status[o] == Pending
+    requires wallet_bound[o] == false
+    wallet_bound[o] = true
+  }
+
+  @requirement("ADR-0003-6", "wallet結合済みのPENDING注文で送金トランザクションを検出する")
+  action detect_tx(o: OrderId) {
+    requires status[o] == Pending
+    requires wallet_bound[o] == true
+    status[o] = Detected
+  }
+
+  @requirement("ADR-0003-6", "期限切れによりPENDING注文をEXPIREDへ遷移させる")
+  action expire_order(o: OrderId) {
+    requires status[o] == Pending
+    status[o] = Expired
+  }
+
+  @requirement("ADR-0003-6", "検出済みトランザクションを確認数待ちCONFIRMINGへ進める")
+  action start_confirming(o: OrderId) {
+    requires status[o] == Detected
+    status[o] = Confirming
+  }
+
+  @requirement("ADR-0003-9", "複数RPCの2-of-3一致を確認する")
+  action reach_rpc_quorum(o: OrderId) {
+    requires status[o] == Confirming
+    requires rpc_quorum[o] == false
+    rpc_quorum[o] = true
+  }
+
+  @requirement("ADR-0003-6", "再編成を検知した場合はCONFIRMINGからDETECTEDへ戻しクォーラムを破棄する")
+  action detect_reorg(o: OrderId) {
+    requires status[o] == Confirming
+    status[o] = Detected
+    rpc_quorum[o] = false
+  }
+
+  @requirement("ADR-0003-6", "必要確認数と2-of-3一致を満たしたCONFIRMING注文のみFINALIZEDへ確定し有償機能を解放する")
+  action finalize_order(o: OrderId) {
+    requires status[o] == Confirming
+    requires wallet_bound[o] == true
+    requires rpc_quorum[o] == true
+    status[o] = Finalized
+    unlocked[o] = true
+  }
+
+  @requirement("ADR-0003-6", "送金失敗または検証不能はFAILEDとし有償機能を解放しない")
+  action mark_failed(o: OrderId) {
+    requires status[o] == Detected or status[o] == Confirming
+    status[o] = Failed
+    rpc_quorum[o] = false
+  }
+
+  @requirement("ADR-0003-6", "金額・送金元・受取先の不一致はMISMATCHとし自動確定しない")
+  action mark_mismatch(o: OrderId) {
+    requires status[o] == Detected or status[o] == Confirming
+    status[o] = Mismatch
+    rpc_quorum[o] = false
+  }
+
+  @requirement("ADR-0003-6", "有償機能の解放はFINALIZEDかつwallet結合・RPCクォーラム成立時のみ")
+  invariant UnlockedOnlyWhenFinalized {
+    forall o: OrderId {
+      unlocked[o] => (status[o] == Finalized and wallet_bound[o] and rpc_quorum[o])
+    }
+  }
+
+  @requirement("ADR-0003-3", "FINALIZED注文は必ずwallet結合済みかつ解放済みである")
+  invariant FinalizedRequiresBoundWallet {
+    forall o: OrderId {
+      status[o] == Finalized => (wallet_bound[o] and rpc_quorum[o] and unlocked[o])
+    }
+  }
+
+  @requirement("ADR-0003-6", "MISMATCH・FAILED・EXPIRED状態では有償機能が解放されない")
+  invariant ErrorStatesNeverUnlock {
+    forall o: OrderId {
+      (status[o] == Mismatch or status[o] == Failed or status[o] == Expired) => unlocked[o] == false
+    }
+  }
+
+  @requirement("ADR-0003-6", "注文状態はADR-0003で許可された遷移エッジのみを辿る")
+  trans ValidOrderTransitions {
+    forall o: OrderId {
+      valid_move(old(status[o]), status[o])
+    }
+  }
+
+  @requirement("ADR-0003-6", "一度解放された有償機能は巻き戻らない")
+  trans UnlockedIsMonotonic {
+    forall o: OrderId {
+      old(unlocked[o]) => unlocked[o]
+    }
+  }
+
+  reachable CanFinalizeAfterReorg {
+    exists o: OrderId {
+      status[o] == Finalized and unlocked[o]
+    }
+  }
+
+  reachable CanReachMismatchAndExpired {
+    exists a: OrderId {
+      exists b: OrderId {
+        status[a] == Mismatch and status[b] == Expired
+      }
+    }
+  }
+}
+
+verify {
+  instances OrderId = 2
+}

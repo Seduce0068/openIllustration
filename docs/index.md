@@ -8,6 +8,7 @@
 * [Detailed design](DETAILED_DESIGN.md) - API・データ設計・未実装事項。
 * [Architecture diagram](ARCHITECTURE_DIAGRAM.md) - 目標構成と現行構成。
 * [ADR index](adr/index.md) - 設計判断。
+* [FSL formal specifications](../specs/fsl/README.md) - ADR-0003（JPYC 決済）・ADR-0004（モデレーション手続）の FSL 5 形式仕様と検証手順。
 
 ## Operations and assurance
 
