@@ -646,6 +646,7 @@ async fn test_auth_verify_clears_db_revocation_before_restart() {
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: true,
+        jpki_trust_anchor: None,
         ipfs_gateways: Vec::new(),
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,

@@ -27,6 +27,9 @@ pub struct AppState {
     pub jwt_keys: Arc<jwt::JwtKeys>,
     /// 開発用: mock_token およびゼロ署名を許可
     pub allow_mock_auth: bool,
+    /// JPKI ルート CA（信頼アンカー）。起動時に `JPKI_TRUST_ANCHOR` から解決する。
+    /// `None` の場合、実証明書経路は証明書を受理しない（fail-closed）。
+    pub jpki_trust_anchor: Option<Arc<jpki::TrustAnchor>>,
     /// 500系レスポンスの内部詳細を公開するか。起動時に `EXPOSE_INTERNAL_ERRORS` を
     /// 解釈した値だけを保持し、リクエスト処理では環境変数を再読しない。
     pub expose_internal_errors: bool,

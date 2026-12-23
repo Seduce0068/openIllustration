@@ -264,6 +264,7 @@ async fn test_verified_age_claims_rejected_when_mock_auth_disabled() {
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: false,
+        jpki_trust_anchor: None,
         ipfs_gateways: Vec::new(),
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,

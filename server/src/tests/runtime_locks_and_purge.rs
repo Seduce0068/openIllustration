@@ -661,6 +661,7 @@ async fn test_readiness_returns_503_while_shutting_down() {
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: true,
+        jpki_trust_anchor: None,
         ipfs_gateways: Vec::new(),
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,

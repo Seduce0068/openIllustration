@@ -453,7 +453,8 @@ async fn test_invalid_jpki_signature_rejected() {
 // 決定的 RNG (`TestRng`) と rcgen による CA 署名 RSA 2048 リーフで
 // jpki.rs のフィクスチャを再現する。
 // 純粋関数4件に加え、auth_verify のモック分岐を通すハンドラ経由4件を下記に置く。
-// 結線はモック経路のみで、実証明書経路 (verify_presentation) は変更しない。
+// 実証明書経路 (verify_presentation) は信頼アンカーを要求するため、下のフィクスチャは
+// 自作 CA をアンカーとして渡す。
 
 /// CA 署名の RSA 2048 リーフ証明書を作り、`verify_presentation` 経由で
 /// リーフの SPKI 公開鍵 DER を取り出す。署名用の秘密鍵も一緒に返す。
@@ -486,7 +487,8 @@ fn pop_test_ca_signed_leaf() -> (Vec<u8>, PrivateKey) {
         .expect("CA-signed leaf");
 
     let cert_b64 = base64::engine::general_purpose::STANDARD.encode(leaf.der());
-    let public_der = crate::jpki::verify_presentation(&cert_b64, None, false)
+    let anchor = crate::jpki::TrustAnchor::from_der(ca.der().to_vec()).expect("trust anchor");
+    let public_der = crate::jpki::verify_presentation(&cert_b64, None, false, Some(&anchor))
         .expect("CA-signed RSA 2048 leaf must be accepted");
     (public_der, leaf_private)
 }

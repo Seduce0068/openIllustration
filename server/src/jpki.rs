@@ -28,11 +28,104 @@ fn public_key_meets_policy(key: &PublicKey<'_>) -> bool {
     }
 }
 
+/// JPKI ルート CA（信頼アンカー）証明書。
+///
+/// 設定値 `JPKI_TRUST_ANCHOR`（PEM 内容または PEM ファイルパス）から起動時に構築し、
+/// `AppState` に保持する。未設定の場合、実証明書経路は証明書を一切受理しない
+/// （fail-closed）。信頼アンカーは公開情報であり、秘密として扱わない。
+#[derive(Clone, Debug)]
+pub struct TrustAnchor {
+    der: Vec<u8>,
+}
+
+/// アンカーが X.509 として解析できないときの固定文言。
+const ANCHOR_INVALID: &str = "JPKI_TRUST_ANCHOR is not a valid X.509 certificate";
+/// アンカーに証明書が 1 枚だけ含まれることを要求する固定文言。
+const ANCHOR_NOT_SINGLE: &str = "JPKI_TRUST_ANCHOR must contain exactly one CERTIFICATE";
+
+impl TrustAnchor {
+    /// PEM（単一の CERTIFICATE ブロック）から信頼アンカーを作る。
+    pub(crate) fn from_pem(pem: &[u8]) -> Result<Self, String> {
+        let (rem, block) = x509_parser::pem::parse_x509_pem(pem)
+            .map_err(|_| "JPKI_TRUST_ANCHOR is not a valid PEM certificate".to_string())?;
+        if block.label != "CERTIFICATE" {
+            return Err("JPKI_TRUST_ANCHOR PEM block must be labeled CERTIFICATE".to_string());
+        }
+        // 2 枚目以降を黙って無視すると、意図したアンカーと異なる証明書で
+        // 検証するおそれがあるため、単一ブロックのみ受け付ける。
+        if !rem.iter().all(u8::is_ascii_whitespace) {
+            return Err(ANCHOR_NOT_SINGLE.to_string());
+        }
+        Self::from_der(block.contents)
+    }
+
+    /// DER から信頼アンカーを作る。
+    pub(crate) fn from_der(der: Vec<u8>) -> Result<Self, String> {
+        let (rem, _) = X509Certificate::from_der(&der).map_err(|_| ANCHOR_INVALID.to_string())?;
+        if !rem.is_empty() {
+            return Err(ANCHOR_NOT_SINGLE.to_string());
+        }
+        Ok(Self { der })
+    }
+
+    fn der(&self) -> &[u8] {
+        &self.der
+    }
+}
+
+/// リーフ証明書が信頼アンカー直下の証明書として検証できるかを確認する。
+///
+/// 現行依存（x509-parser）にはチェーンパス検証が無いため、単一アンカーとの
+/// 直接関係に限定して検証する: 双方の有効期限、アンカーの BasicConstraints CA、
+/// リーフが CA でないこと、issuer/subject の一致、アンカー公開鍵による署名。
+/// 中間 CA を含む完全なチェーンは扱わない。
+fn verify_leaf_against_anchor(
+    cert: &X509Certificate<'_>,
+    anchor: &TrustAnchor,
+) -> Result<(), AppError> {
+    let (rem, anchor_cert) = X509Certificate::from_der(anchor.der()).map_err(|_| {
+        AppError::Internal("Configured JPKI trust anchor is not a valid X.509 certificate".into())
+    })?;
+    if !rem.is_empty() {
+        return Err(AppError::Internal(
+            "Configured JPKI trust anchor has trailing bytes".into(),
+        ));
+    }
+    if !anchor_cert.validity().is_valid() {
+        return Err(AppError::Unauthorized(
+            "JPKI trust anchor is expired or not yet valid".into(),
+        ));
+    }
+    if !anchor_cert.is_ca() {
+        return Err(AppError::Internal(
+            "Configured JPKI trust anchor is not a CA certificate".into(),
+        ));
+    }
+    if cert.is_ca() {
+        return Err(AppError::Unauthorized(
+            "JPKI leaf certificate must not be a CA certificate".into(),
+        ));
+    }
+    if cert.issuer() != anchor_cert.subject() {
+        return Err(AppError::Unauthorized(
+            "JPKI certificate issuer does not match the trust anchor".into(),
+        ));
+    }
+    cert.verify_signature(Some(anchor_cert.public_key()))
+        .map_err(|_| {
+            AppError::Unauthorized(
+                "JPKI certificate signature does not verify against the trust anchor".into(),
+            )
+        })?;
+    Ok(())
+}
+
 /// OID4VP / JPKI プレゼンテーション検証（SEC-02）
 pub fn verify_presentation(
     presentation_token: &str,
     explicit_public_key_der: Option<Vec<u8>>,
     allow_mock: bool,
+    trust_anchor: Option<&TrustAnchor>,
 ) -> Result<Vec<u8>, AppError> {
     if presentation_token.len() > MAX_PRESENTATION_TOKEN_LEN {
         return Err(AppError::Unauthorized(
@@ -46,7 +139,7 @@ pub fn verify_presentation(
     }
 
     let cert_der = decode_certificate_der(presentation_token)?;
-    extract_subject_public_key(&cert_der)
+    extract_subject_public_key(&cert_der, trust_anchor)
 }
 
 fn decode_certificate_der(token: &str) -> Result<Vec<u8>, AppError> {
@@ -88,7 +181,10 @@ fn ensure_cert_der_len(der: Vec<u8>) -> Result<Vec<u8>, AppError> {
     Ok(der)
 }
 
-fn extract_subject_public_key(cert_der: &[u8]) -> Result<Vec<u8>, AppError> {
+fn extract_subject_public_key(
+    cert_der: &[u8],
+    trust_anchor: Option<&TrustAnchor>,
+) -> Result<Vec<u8>, AppError> {
     let (rem, cert) = X509Certificate::from_der(cert_der)
         .map_err(|e| AppError::Unauthorized(format!("X.509 parse failed: {e}")))?;
 
@@ -107,14 +203,20 @@ fn extract_subject_public_key(cert_der: &[u8]) -> Result<Vec<u8>, AppError> {
     // 発行者=主体の DN 一致は自己署名の予備検知にとどめ、暗号学的自己署名検証を主判定とする。
     // verify_signature(None) は証明書自身の公開鍵で署名を検証するため、
     // issuer 名を別名に変えた自己署名（署名鍵と主体鍵が同一）も拒否できる。
-    // 信頼アンカーが確定していない証明書を「検証済み」として扱うのは危険なため。
-    // 完全な chain 検証は信頼アンカーの配布という外部要因に依存するため、
-    // ここでは自己署名の拒否と公開鍵ポリシーのみを適用する（SEC-02）。
     if cert.issuer() == cert.subject() || cert.verify_signature(None).is_ok() {
         return Err(AppError::Unauthorized(
             "Self-signed JPKI certificate is not trusted".into(),
         ));
     }
+
+    // 信頼アンカー未設定では検証できないため受理しない（fail-closed）。
+    // 設定済みでもアンカーへ到達できない証明書は拒否する。
+    let Some(anchor) = trust_anchor else {
+        return Err(AppError::NotImplemented(
+            "JPKI trust anchor is not configured; certificate presentation is not available".into(),
+        ));
+    };
+    verify_leaf_against_anchor(&cert, anchor)?;
 
     let parsed = cert
         .public_key()
@@ -244,13 +346,13 @@ mod tests {
 
     #[test]
     fn mock_token_requires_allow_flag() {
-        assert!(verify_presentation("mock_token", Some(vec![1]), false).is_err());
+        assert!(verify_presentation("mock_token", Some(vec![1]), false, None).is_err());
     }
 
     #[test]
     fn mock_token_with_key_succeeds() {
         let key = vec![1u8, 2, 3];
-        let got = verify_presentation("mock_token", Some(key.clone()), true).unwrap();
+        let got = verify_presentation("mock_token", Some(key.clone()), true, None).unwrap();
         assert_eq!(got, key);
     }
 
@@ -263,7 +365,7 @@ mod tests {
         let params = rcgen::CertificateParams::new(vec!["guild.test".to_string()]).unwrap();
         let cert = params.self_signed(&key_pair).unwrap();
         let b64 = base64::engine::general_purpose::STANDARD.encode(cert.der());
-        let err = verify_presentation(&b64, None, false).unwrap_err();
+        let err = verify_presentation(&b64, None, false, None).unwrap_err();
         assert_unauthorized_contains(err, "Self-signed");
     }
 
@@ -274,7 +376,7 @@ mod tests {
         let params = named_params("self-signed-rsa");
         let cert = params.self_signed(&key).unwrap();
         let b64 = base64::engine::general_purpose::STANDARD.encode(cert.der());
-        let err = verify_presentation(&b64, None, false).unwrap_err();
+        let err = verify_presentation(&b64, None, false, None).unwrap_err();
         assert_unauthorized_contains(err, "Self-signed");
     }
 
@@ -292,8 +394,83 @@ mod tests {
         let leaf_params = named_params("jpki-test-leaf");
         let leaf = leaf_params.signed_by(&leaf_key, &ca).unwrap();
         let b64 = base64::engine::general_purpose::STANDARD.encode(leaf.der());
-        let pk = verify_presentation(&b64, None, false).unwrap();
+        let anchor = TrustAnchor::from_der(ca.der().to_vec()).unwrap();
+        let pk = verify_presentation(&b64, None, false, Some(&anchor)).unwrap();
         assert!(!pk.is_empty());
+    }
+
+    /// 信頼アンカー未設定では、CA 署名済みのリーフでも受理しない（fail-closed）。
+    #[test]
+    fn rejects_ca_signed_certificate_without_trust_anchor() {
+        use rcgen::{CertifiedIssuer, IsCa};
+
+        let ca_key = rsa_signing_key();
+        let mut ca_params = named_params("jpki-test-unanchored-ca");
+        ca_params.is_ca = IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let ca = CertifiedIssuer::self_signed(ca_params, ca_key).unwrap();
+
+        let leaf_key = rsa_signing_key();
+        let leaf = named_params("jpki-test-unanchored-leaf")
+            .signed_by(&leaf_key, &ca)
+            .unwrap();
+        let b64 = base64::engine::general_purpose::STANDARD.encode(leaf.der());
+        let err = verify_presentation(&b64, None, false, None).unwrap_err();
+        assert!(
+            matches!(err, AppError::NotImplemented(_)),
+            "expected NotImplemented for a missing trust anchor, got {err:?}"
+        );
+    }
+
+    /// アンカーに設定されていない CA が発行したリーフは issuer 不一致で拒否する。
+    #[test]
+    fn rejects_certificate_issued_by_unconfigured_ca() {
+        use rcgen::{CertifiedIssuer, IsCa};
+
+        let signing_ca_key = rsa_signing_key();
+        let mut signing_ca_params = named_params("jpki-test-signing-ca");
+        signing_ca_params.is_ca = IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let signing_ca = CertifiedIssuer::self_signed(signing_ca_params, signing_ca_key).unwrap();
+
+        let other_ca_key = rsa_signing_key();
+        let mut other_ca_params = named_params("jpki-test-other-ca");
+        other_ca_params.is_ca = IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let other_ca = CertifiedIssuer::self_signed(other_ca_params, other_ca_key).unwrap();
+
+        let leaf_key = rsa_signing_key();
+        let leaf = named_params("jpki-test-foreign-leaf")
+            .signed_by(&leaf_key, &signing_ca)
+            .unwrap();
+        let b64 = base64::engine::general_purpose::STANDARD.encode(leaf.der());
+        let anchor = TrustAnchor::from_der(other_ca.der().to_vec()).unwrap();
+        let err = verify_presentation(&b64, None, false, Some(&anchor)).unwrap_err();
+        assert_unauthorized_contains(err, "issuer does not match the trust anchor");
+    }
+
+    /// issuer DN がアンカーと一致しても、署名鍵が異なれば署名検証で拒否する。
+    #[test]
+    fn rejects_certificate_with_anchor_subject_but_wrong_signature() {
+        use rcgen::{CertifiedIssuer, IsCa};
+
+        // 同一 DN・異なる鍵の CA を 2 つ作り、リーフは 2 つ目が署名する。
+        let anchored_ca_key = rsa_signing_key();
+        let mut anchored_ca_params = named_params("jpki-test-same-dn-ca");
+        anchored_ca_params.is_ca = IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let anchored_ca =
+            CertifiedIssuer::self_signed(anchored_ca_params, anchored_ca_key).unwrap();
+
+        let signing_ca_key = rsa_signing_key();
+        let mut signing_ca_params = named_params("jpki-test-same-dn-ca");
+        signing_ca_params.is_ca = IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let signing_ca = CertifiedIssuer::self_signed(signing_ca_params, signing_ca_key).unwrap();
+
+        let leaf_key = rsa_signing_key();
+        let leaf = named_params("jpki-test-same-dn-leaf")
+            .signed_by(&leaf_key, &signing_ca)
+            .unwrap();
+        let b64 = base64::engine::general_purpose::STANDARD.encode(leaf.der());
+        let anchor = TrustAnchor::from_der(anchored_ca.der().to_vec()).unwrap();
+        let err = verify_presentation(&b64, None, false, Some(&anchor)).unwrap_err();
+        assert_unauthorized_contains(err, "signature does not verify against the trust anchor");
     }
 
     /// DN 比較の迂回攻撃: CA と同一の署名鍵で発行したリーフは issuer != subject だが、
@@ -314,7 +491,7 @@ mod tests {
             .signed_by(&leaf_key, &ca)
             .unwrap();
         let b64 = base64::engine::general_purpose::STANDARD.encode(leaf.der());
-        let err = verify_presentation(&b64, None, false).unwrap_err();
+        let err = verify_presentation(&b64, None, false, None).unwrap_err();
         assert_unauthorized_contains(err, "Self-signed");
     }
 
@@ -332,7 +509,8 @@ mod tests {
         let leaf_params = named_params("jpki-test-ec-leaf");
         let leaf = leaf_params.signed_by(&leaf_key, &ca).unwrap();
         let b64 = base64::engine::general_purpose::STANDARD.encode(leaf.der());
-        let err = verify_presentation(&b64, None, false).unwrap_err();
+        let anchor = TrustAnchor::from_der(ca.der().to_vec()).unwrap();
+        let err = verify_presentation(&b64, None, false, Some(&anchor)).unwrap_err();
         assert_unauthorized_contains(err, "RSA 2048");
     }
 
@@ -386,7 +564,7 @@ mod tests {
         let mut der_with_trailing = leaf.der().as_ref().to_vec();
         der_with_trailing.push(0x00);
         let b64 = base64::engine::general_purpose::STANDARD.encode(der_with_trailing);
-        let err = verify_presentation(&b64, None, false).unwrap_err();
+        let err = verify_presentation(&b64, None, false, None).unwrap_err();
         assert_unauthorized_contains(err, "trailing bytes");
     }
 
@@ -402,14 +580,14 @@ mod tests {
 
     #[test]
     fn invalid_base64_token_is_unauthorized() {
-        let err = verify_presentation("!!!not-base64!!!", None, false).unwrap_err();
+        let err = verify_presentation("!!!not-base64!!!", None, false, None).unwrap_err();
         assert_unauthorized_contains(err, "Invalid JPKI presentation token");
     }
 
     #[test]
     fn non_x509_bytes_are_rejected() {
         // "AAECAw==" is valid base64 for 00 01 02 03, not a DER X.509 certificate.
-        let err = verify_presentation("AAECAw==", None, false).unwrap_err();
+        let err = verify_presentation("AAECAw==", None, false, None).unwrap_err();
         assert_unauthorized_contains(err, "X.509 parse failed");
     }
 
@@ -421,7 +599,7 @@ mod tests {
         params.not_after = rcgen::date_time_ymd(2021, 1, 1);
         let cert = params.self_signed(&key_pair).unwrap();
         let b64 = base64::engine::general_purpose::STANDARD.encode(cert.der());
-        let err = verify_presentation(&b64, None, false).unwrap_err();
+        let err = verify_presentation(&b64, None, false, None).unwrap_err();
         assert_unauthorized_contains(err, "Certificate is expired or not yet valid");
     }
 
@@ -430,14 +608,14 @@ mod tests {
         // Both fields are None: decode_certificate_der must fall through to raw
         // base64 decoding of the JSON text, which then fails.
         let json = r#"{"certificate":null,"verifiableCredential":null}"#;
-        let err = verify_presentation(json, None, false).unwrap_err();
+        let err = verify_presentation(json, None, false, None).unwrap_err();
         assert_unauthorized_contains(err, "Invalid JPKI presentation token");
     }
 
     #[test]
     fn empty_token_is_rejected() {
         // "" is valid base64 for an empty byte sequence, so it reaches X.509 parsing.
-        let err = verify_presentation("", None, false).unwrap_err();
+        let err = verify_presentation("", None, false, None).unwrap_err();
         assert_unauthorized_contains(err, "X.509 parse failed");
     }
 
@@ -445,7 +623,7 @@ mod tests {
     #[test]
     fn oversized_presentation_token_is_unauthorized() {
         let token = "A".repeat(MAX_PRESENTATION_TOKEN_LEN + 1);
-        let err = verify_presentation(&token, None, false).unwrap_err();
+        let err = verify_presentation(&token, None, false, None).unwrap_err();
         assert_unauthorized_contains(err, "presentation token is too large");
     }
 
@@ -517,7 +695,8 @@ mod tests {
 
         let json = format!(r#"{{"certificate":"{cert_b64}","verifiableCredential":"{vc_b64}"}}"#);
         assert!(json.len() <= MAX_PRESENTATION_TOKEN_LEN);
-        let pk = verify_presentation(&json, None, false).unwrap();
+        let anchor = TrustAnchor::from_der(ca.der().to_vec()).unwrap();
+        let pk = verify_presentation(&json, None, false, Some(&anchor)).unwrap();
         assert!(!pk.is_empty());
     }
 
@@ -526,7 +705,7 @@ mod tests {
     fn oversized_decoded_certificate_der_is_rejected() {
         let der = vec![0u8; MAX_CERT_DER_LEN + 1];
         let token = base64::engine::general_purpose::STANDARD.encode(der);
-        let err = verify_presentation(&token, None, false).unwrap_err();
+        let err = verify_presentation(&token, None, false, None).unwrap_err();
         assert_unauthorized_contains(err, "certificate DER is too large");
     }
 
@@ -535,7 +714,7 @@ mod tests {
     fn certificate_der_at_limit_reaches_x509_parse() {
         let der = vec![0u8; MAX_CERT_DER_LEN];
         let token = base64::engine::general_purpose::STANDARD.encode(der);
-        let err = verify_presentation(&token, None, false).unwrap_err();
+        let err = verify_presentation(&token, None, false, None).unwrap_err();
         assert_unauthorized_contains(err, "X.509 parse failed");
     }
 }

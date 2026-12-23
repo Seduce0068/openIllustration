@@ -317,6 +317,7 @@ pub async fn auth_verify(
             &payload.presentation_token,
             payload.public_key_der.clone(),
             state.allow_mock_auth,
+            state.jpki_trust_anchor.as_deref(),
         )?;
         // 実証明書経路は所有証明（PoP）なしではセッションを発行しない。
         // 公開証明書の提示だけでは秘密鍵の保持を証明できず、他人名義の
