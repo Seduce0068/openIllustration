@@ -27,6 +27,9 @@ mod verified_age;
 // 設定診断 CLI（bin/doctor.rs）が決済 xpub の起動時検証を単一情報源で参照するための再エクスポート。
 pub use payments::receiving_xpub_startup_error;
 
+// JPKI 信頼アンカーの型は AppState の公開フィールドに現れるため、公開名で再エクスポートする。
+pub use jpki::TrustAnchor;
+
 // 設定診断 CLI（bin/doctor.rs）と時刻検証で同じ定数・判定を参照するための再エクスポート。
 pub use oidc::{
     CLOCK_SKEW_MAX_SECS, CLOCK_SKEW_MIN_SECS, DEFAULT_CLOCK_SKEW_SECS, MAX_AUTH_AGE_MAX_SECS,
@@ -79,7 +82,7 @@ pub(crate) use config::{
     GRACEFUL_DRAIN_TIMEOUT_BOUNDS, IPFS_MAX_ATTEMPTS_BOUNDS, IPFS_TIMEOUT_BOUNDS,
     MAX_CONCURRENT_REQUESTS_BOUNDS, MODERATION_FINALIZE_INTERVAL_BOUNDS, OIDC_HTTP_TIMEOUT_BOUNDS,
     RATE_LIMIT_PER_MIN_BOUNDS, bool_env_at_startup, database_lock_path, init_tracing,
-    is_remote_database_url,
+    is_remote_database_url, load_jpki_trust_anchor,
 };
 #[cfg(test)]
 pub(crate) use config::{pinata_jwt_production_error, redact_origin};

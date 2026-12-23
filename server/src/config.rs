@@ -893,3 +893,33 @@ pub fn moderation_finalize_interval(env_value: Option<&str>) -> Duration {
         .map(Duration::from_secs)
         .unwrap_or(Duration::from_secs(DEFAULT_SECS))
 }
+
+/// `JPKI_TRUST_ANCHOR` が非 UTF-8 のときの固定文言。値・生バイトはエコーしない。
+pub const JPKI_TRUST_ANCHOR_NON_UTF8: &str =
+    "JPKI_TRUST_ANCHOR is not valid UTF-8; refusing to start";
+/// `JPKI_TRUST_ANCHOR` のファイル読込失敗時の固定文言（パスはエコーしない）。
+pub const JPKI_TRUST_ANCHOR_READ_FAILED: &str = "JPKI_TRUST_ANCHOR file cannot be read";
+
+/// `JPKI_TRUST_ANCHOR` を JPKI ルート CA の信頼アンカーへ解決する。
+///
+/// 値に PEM ブロックが含まれればその内容を、含まれなければ PEM ファイルのパスとして読む。
+/// 未設定・空文字は `None` を返し、実証明書経路は fail-closed で証明書を受理しない。
+/// 設定されているのに解析できない場合は `Err`（起動拒否）とし、黙って無効化しない。
+pub fn load_jpki_trust_anchor(
+    env_value: &common::env::EnvValue,
+) -> Result<Option<TrustAnchor>, String> {
+    let value = match env_value {
+        common::env::EnvValue::Missing => return Ok(None),
+        common::env::EnvValue::NonUtf8 => return Err(JPKI_TRUST_ANCHOR_NON_UTF8.to_string()),
+        common::env::EnvValue::Utf8(value) => value.trim(),
+    };
+    if value.is_empty() {
+        return Ok(None);
+    }
+    let pem = if value.contains("-----BEGIN CERTIFICATE-----") {
+        value.as_bytes().to_vec()
+    } else {
+        std::fs::read(value).map_err(|_| JPKI_TRUST_ANCHOR_READ_FAILED.to_string())?
+    };
+    TrustAnchor::from_pem(&pem).map(Some)
+}

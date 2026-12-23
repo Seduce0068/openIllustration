@@ -602,6 +602,38 @@ fn test_ipfs_max_attempts_configuration() {
     assert_eq!(crate::ipfs_max_attempts(Some("5")), 5);
 }
 
+/// `JPKI_TRUST_ANCHOR` は PEM 内容を受理し、未設定は None、非 UTF-8 と読めないパスは拒否する。
+#[test]
+fn test_jpki_trust_anchor_configuration() {
+    use common::env::EnvValue;
+
+    assert!(
+        crate::load_jpki_trust_anchor(&EnvValue::Missing)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        crate::load_jpki_trust_anchor(&EnvValue::Utf8("   ".to_string()))
+            .unwrap()
+            .is_none()
+    );
+    // 非 UTF-8 を未設定と混同すると、設定したつもりで無効化されるため起動拒否へ倒す。
+    assert!(crate::load_jpki_trust_anchor(&EnvValue::NonUtf8).is_err());
+    assert!(
+        crate::load_jpki_trust_anchor(&EnvValue::Utf8("/nonexistent/jpki-root.pem".to_string()))
+            .is_err()
+    );
+
+    let key = rcgen::KeyPair::generate().unwrap();
+    let params = rcgen::CertificateParams::new(vec!["anchor.jpki.test".to_string()]).unwrap();
+    let pem = params.self_signed(&key).unwrap().pem();
+    assert!(
+        crate::load_jpki_trust_anchor(&EnvValue::Utf8(pem))
+            .unwrap()
+            .is_some()
+    );
+}
+
 /// ログ用 URL から userinfo と query を除去する。
 #[test]
 fn test_redact_url_removes_credentials_and_query() {

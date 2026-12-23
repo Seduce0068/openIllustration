@@ -148,6 +148,11 @@ pub async fn run() -> anyhow::Result<()> {
     .map_err(anyhow::Error::msg)?;
 
     let allow_mock_auth = bool_env_at_startup("ALLOW_MOCK_AUTH")?;
+    // JPKI の信頼アンカー（ルート CA 証明書）は非秘密。未設定なら実証明書経路は
+    // fail-closed で拒否し、設定済みだが解析できない場合は起動を拒否する。
+    let jpki_trust_anchor = load_jpki_trust_anchor(&common::env::read_env("JPKI_TRUST_ANCHOR"))
+        .map_err(anyhow::Error::msg)?
+        .map(Arc::new);
     // EXPOSE_INTERNAL_ERRORS は起動時に一度だけ解釈し、以降は AppState の注入値だけを
     // 参照する（per-request の環境変数読みは廃止）。不正値は fail-closed で起動拒否する。
     let expose_internal_errors = bool_env_at_startup("EXPOSE_INTERNAL_ERRORS")?;
@@ -460,6 +465,9 @@ pub async fn run() -> anyhow::Result<()> {
     if oidc.is_none() {
         tracing::info!("OIDC is not configured; JPKI OIDC endpoints are disabled");
     }
+    if jpki_trust_anchor.is_none() {
+        tracing::info!("JPKI_TRUST_ANCHOR is not configured; certificate presentation is disabled");
+    }
 
     // xpub の検証は設定フェーズの receiving_xpub_startup_error で確定済みであり、
     // ここでの再検証は AppState へ秘密鍵を含めないための二段目の防御である。
@@ -610,6 +618,7 @@ pub async fn run() -> anyhow::Result<()> {
         .map_err(|e| anyhow::anyhow!("Failed to build HTTP client: {e}"))?,
         jwt_keys: Arc::new(jwt_keys),
         allow_mock_auth,
+        jpki_trust_anchor,
         expose_internal_errors,
         // 起動時に解決済みの PINATA_JWT（実トークンのみ Some、値はログへ出さない）。
         pinata_jwt,

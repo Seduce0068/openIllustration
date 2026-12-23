@@ -579,6 +579,7 @@ async fn test_refresh_rejects_revoked_sub_with_empty_in_memory_state() {
         http_client: test_http_client(),
         jwt_keys: test_jwt_keys(),
         allow_mock_auth: false,
+        jpki_trust_anchor: None,
         ipfs_gateways: Vec::new(),
         ipfs_timeout: Duration::from_secs(15),
         ipfs_max_attempts: 1,
