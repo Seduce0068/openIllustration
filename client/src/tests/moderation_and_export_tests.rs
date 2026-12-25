@@ -523,19 +523,27 @@ fn ui_error_event_is_separate_and_minimal() {
     }
 }
 
-/// モック認証は "0" / "false"（大小文字無視）で止まり、未設定・他値は有効。
+/// モック認証は fail-closed。"1" / "true"（大小文字無視）の明示指定のみ有効で、
+/// 未設定・"0"・"false"・その他不正値はすべて無効とする。
 #[test]
-fn mock_auth_enabled_disabled_by_zero_or_false() {
+fn mock_auth_enabled_is_fail_closed() {
     assert_eq!(
         super::MOCK_AUTH_ENABLED,
         super::mock_auth_enabled_from_env(option_env!("OIL_MOCK_AUTH"))
     );
-    assert!(super::mock_auth_enabled_from_env(None));
     assert!(super::mock_auth_enabled_from_env(Some("1")));
-    assert!(super::mock_auth_enabled_from_env(Some("")));
+    assert!(super::mock_auth_enabled_from_env(Some("true")));
+    assert!(super::mock_auth_enabled_from_env(Some("TRUE")));
+    assert!(super::mock_auth_enabled_from_env(Some("True")));
+    assert!(!super::mock_auth_enabled_from_env(None));
+    assert!(!super::mock_auth_enabled_from_env(Some("")));
     assert!(!super::mock_auth_enabled_from_env(Some("0")));
     assert!(!super::mock_auth_enabled_from_env(Some("false")));
     assert!(!super::mock_auth_enabled_from_env(Some("FALSE")));
+    assert!(!super::mock_auth_enabled_from_env(Some("yes")));
+    assert!(!super::mock_auth_enabled_from_env(Some("2")));
+    assert!(!super::mock_auth_enabled_from_env(Some(" 1 ")));
+    assert!(!super::mock_auth_enabled_from_env(Some("true ")));
 }
 
 /// hash の先頭 `#` 有無・クエリ分離・ログイン正規化・未知 slug の倒し方を

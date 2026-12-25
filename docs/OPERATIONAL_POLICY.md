@@ -21,11 +21,11 @@ generated:
   判定は共有ヘルパ `mock_auth_with_production_config_error` が担い、`doctor` の
   `mock_auth_with_production_config` カテゴリと同じ契約（固定文言・値/オリジン非エコー）を共有する。
   モック経由で任意 `user_hash` の JWT が発行される状態を防ぐため、本番相当の設定は必ず隔離する。
-- クライアントのビルドでは本番成果物に `OIL_MOCK_AUTH=0` を指定し、
-  ログイン画面の開発用モック認証注記（`data-testid="mock-auth-notice"`）を出さない。
-  未設定（既定）は注記を表示する開発用契約で、`"0"` / `"false"`（大小文字無視）が無効化する。
-  サーバ側の起動時真偽値は受理値外を fail-closed で拒否するが、ビルド時フラグは開発既定を維持するため
-  未設定・その他の値を有効として扱う（契約の差に注意）。`ALLOW_MOCK_AUTH` がサーバー起動時の設定であるのに対し、`OIL_MOCK_AUTH` はクライアントのビルド時設定である。
+- クライアントのビルド時変数 `OIL_MOCK_AUTH` は fail-closed とし、`"1"` / `"true"`（大小文字無視）を
+  明示指定した場合のみログイン画面の開発用モック認証注記（`data-testid="mock-auth-notice"`）を表示する。
+  未設定・`"0"`・`"false"`・その他不正値はすべて無効（非表示）となる。本番成果物では未設定または
+  `OIL_MOCK_AUTH=0` を指定する。`ALLOW_MOCK_AUTH` がサーバー起動時の設定であるのに対し、
+  `OIL_MOCK_AUTH` はクライアントのビルド時設定である。
   
 - `JWT_SECRET` は必須。32バイト未満は起動時に拒否する。十分な強度のランダム値を秘密管理基盤から注入し、ソース・ログ・配布物に含めない。
 - `JWT_RSA_PRIVATE_KEY_PEM` を設定すると RS256 で署名する。検証用の公開鍵は
