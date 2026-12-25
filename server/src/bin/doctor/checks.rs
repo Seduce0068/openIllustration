@@ -26,7 +26,7 @@ pub(crate) const TZ_UNSET_WARNING: &str =
 pub(crate) const TZ_REGION_MISMATCH_WARNING: &str =
     "AGE_TARGET_REGIONS is configured but TZ does not provide a matching local baseline date";
 
-/// パスが実行可能なファイルかを判定する（`backup-rotate.sh` の `-x` と同趣旨）。
+/// パスが実行可能なファイルかを判定する（`backup-rotate.rs` の `-x` と同趣旨）。
 /// 判定結果だけを返し、入力パスは結果へ含めない。
 fn is_executable_file(path: &str) -> bool {
     let Ok(metadata) = std::fs::metadata(path) else {
@@ -103,7 +103,7 @@ where
     .collect();
 
     // バックアップ設定の整合を production カテゴリ内へ追加する（check 数は据え置き）。
-    // 本番相当（mock 無効）のみを診断し、backup-rotate.sh の fail-closed と同じ条件を
+    // 本番相当（mock 無効）のみを診断し、backup-rotate.rs の fail-closed と同じ条件を
     // 警告化する。4 変数とも AUDIT_EXPECT_ROOT と同じく生値の非空判定（trim しない）で
     // `[[ -n "$var" ]]` と一致させる。ALERT_CMD は実行ファイルのパスなので生値のまま
     // `-x "$alert_cmd"` 相当を調べ、値は出力しない。
@@ -157,7 +157,7 @@ where
             production.push(BACKUP_OFFSITE_PAIR_WARNING.to_string());
         }
         // OFFSITE_COPY_CMD にも ALERT_CMD と同じ is_executable_file 判定を適用する。
-        // backup-rotate.sh の `[[ -n "$offsitecopy" && ! -x "$offsitecopy" ]]`（fail-closed）
+        // backup-rotate.rs の `[[ -n "$offsitecopy" && ! -x "$offsitecopy" ]]`（fail-closed）
         // と契約を揃え、実行不可パスを固定文言警告化する（値はエコーしない、check23 維持）。
         if let Ok(copy_cmd) = lookup("OFFSITE_COPY_CMD")
             && !copy_cmd.is_empty()
@@ -640,7 +640,7 @@ where
 
     // AUDIT_EXPECT_ROOT: 本番相当（mock 無効）では別経路保存の Merkle root（hex）が必須。
     // 未設定・非 UTF-8・不正 hex（空白のみ・前後空白付きを含む）なら固定文言で警告する。
-    // 値はエコーしない。backup-rotate.sh は未設定でも内部整合性チェックのみで動作する
+    // 値はエコーしない。backup-rotate.rs は未設定でも内部整合性チェックのみで動作する
     // 既存契約を維持し、doctor は既定で警告のみ（`--strict` のときだけ失敗）。
     // 判定は起動ゲートと同じ共有ヘルパ production_audit_expect_root_error へ委譲する。
     const AUDIT_EXPECT_ROOT_WARNING: &str =

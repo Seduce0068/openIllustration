@@ -51,13 +51,13 @@ struct Ctx {
 fn find_repo_root() -> Result<PathBuf, String> {
   if let Ok(v) = env::var("REPO_ROOT") {
     let p = PathBuf::from(v);
-    if p.join("scripts").join("backup-rotate.sh").is_file() {
+    if p.join("scripts").join("backup-rotate.rs").is_file() {
       return Ok(p);
     }
   }
   if let Ok(mut cur) = env::current_dir() {
     loop {
-      if cur.join("scripts").join("backup-rotate.sh").is_file() {
+      if cur.join("scripts").join("backup-rotate.rs").is_file() {
         return Ok(cur);
       }
       if !cur.pop() {
@@ -65,7 +65,7 @@ fn find_repo_root() -> Result<PathBuf, String> {
       }
     }
   }
-  Err("could not locate repo root containing scripts/backup-rotate.sh".to_string())
+  Err("could not locate repo root containing scripts/backup-rotate.rs".to_string())
 }
 fn make_work_dir() -> Result<PathBuf, String> {
   let base = env::temp_dir();
@@ -367,9 +367,23 @@ fn sleep1() {
 }
 fn run() -> Result<i32, String> {
   let repo_root = find_repo_root()?;
-  let script = repo_root.join("scripts").join("backup-rotate.sh");
+  let script_src = repo_root.join("scripts").join("backup-rotate.rs");
   let work = make_work_dir()?;
   let _cleanup = Cleanup(work.clone());
+  let script = work.join("backup-rotate-bin");
+  let compile = Command::new("rustc")
+    .args(["--edition", "2021", "-O"])
+    .arg(&script_src)
+    .arg("-o")
+    .arg(&script)
+    .output()
+    .map_err(|e| format!("failed to run rustc: {e}"))?;
+  if !compile.status.success() {
+    return Err(format!(
+      "rustc failed to compile backup-rotate.rs: {}",
+      String::from_utf8_lossy(&compile.stderr)
+    ));
+  }
   for sub in ["bin", "backups", "offsite"] {
     fs::create_dir_all(work.join(sub)).map_err(|e| e.to_string())?;
   }
@@ -393,19 +407,15 @@ fn run() -> Result<i32, String> {
     "offsite plaintext refused",
     &[unset("BACKUP_GPG_RECIPIENT"), set("OFFSITE_COPY_CMD", "/bin/true"), set("OFFSITE_DEST", "/tmp")],
   );
-  for (name, key, value) in [
-    ("invalid retention", "RETENTION_DAYS", "abc"),
-    ("octal retention (08)", "RETENTION_DAYS", "08"),
-    ("retention above max (20001)", "RETENTION_DAYS", "20001"),
-    ("retention far above max (100000)", "RETENTION_DAYS", "100000"),
-    ("octal min_keep (08)", "MIN_KEEP", "08"),
-    ("zero min_keep", "MIN_KEEP", "0"),
-    ("min_keep above max (1001)", "MIN_KEEP", "1001"),
-    ("min_keep far above max (100000)", "MIN_KEEP", "100000"),
-    ("min_keep overflow wrap (2^64+1)", "MIN_KEEP", "18446744073709551617"),
-  ] {
-    ctx.badr(name, &[set(key, value)]);
-  }
+  ctx.badr("invalid retention", &[set("RETENTION_DAYS", "abc")]);
+  ctx.badr("octal retention (08)", &[set("RETENTION_DAYS", "08")]);
+  ctx.badr("retention above max (20001)", &[set("RETENTION_DAYS", "20001")]);
+  ctx.badr("retention far above max (100000)", &[set("RETENTION_DAYS", "100000")]);
+  ctx.badr("octal min_keep (08)", &[set("MIN_KEEP", "08")]);
+  ctx.badr("zero min_keep", &[set("MIN_KEEP", "0")]);
+  ctx.badr("min_keep above max (1001)", &[set("MIN_KEEP", "1001")]);
+  ctx.badr("min_keep far above max (100000)", &[set("MIN_KEEP", "100000")]);
+  ctx.badr("min_keep overflow wrap (2^64+1)", &[set("MIN_KEEP", "18446744073709551617")]);
   ctx.badr("alert without dest", &[set("OFFSITE_COPY_CMD", "/bin/true")]);
   ctx.badr("missing gpg", &[set("GPG_BIN", "/no/such/gpg")]);
   ctx.badr("missing alert cmd", &[set("ALERT_CMD", "/no/such/cmd")]);
@@ -415,14 +425,10 @@ fn run() -> Result<i32, String> {
   ctx.badin("loose (0755) backup dir rejected", &loose_dir, &[]);
   let escape_dir = work.join("backups-prefix-escape");
   fs::create_dir_all(&escape_dir).map_err(|e| e.to_string())?;
-  for (name, prefix) in [
-    ("path-escaping BACKUP_PREFIX rejected", "../escape"),
-    ("empty BACKUP_PREFIX rejected", ""),
-    ("glob BACKUP_PREFIX rejected", "a*"),
-    ("slash BACKUP_PREFIX rejected", "a/b"),
-  ] {
-    ctx.badin(name, &escape_dir, &[set("BACKUP_PREFIX", prefix)]);
-  }
+  ctx.badin("path-escaping BACKUP_PREFIX rejected", &escape_dir, &[set("BACKUP_PREFIX", "../escape")]);
+  ctx.badin("empty BACKUP_PREFIX rejected", &escape_dir, &[set("BACKUP_PREFIX", "")]);
+  ctx.badin("glob BACKUP_PREFIX rejected", &escape_dir, &[set("BACKUP_PREFIX", "a*")]);
+  ctx.badin("slash BACKUP_PREFIX rejected", &escape_dir, &[set("BACKUP_PREFIX", "a/b")]);
   let prefix_alert_log = work.join("prefix-alert.log");
   let prefix_alert_bin = work.join("prefix-alert.sh");
   write_exec(
@@ -691,7 +697,7 @@ exit 17
     "rotation temp file cleaned up",
     !has_entry_matching(&backups, |n| n.starts_with(".openillustration-rotate.")),
   );
-  let script_text = fs::read_to_string(&script).unwrap_or_default();
+  let script_text = fs::read_to_string(&script_src).unwrap_or_default();
   ctx.chk(
     "INT/TERM converted to exit (EXIT trap cleanup)",
     script_text.contains("trap \"exit 130\" INT") && script_text.contains("trap \"exit 143\" TERM"),
@@ -1209,7 +1215,30 @@ Expire-Date: 0
     } else {
       let stub_bin = work.join("case9-bin");
       fs::create_dir_all(&stub_bin).map_err(|e| e.to_string())?;
-      let backup_abs = "/opt/openIllustration/scripts/backup-rotate.sh";
+      let backup_abs = "/opt/openIllustration/target/release/backup-rotate";
+      let standalone_unit = repo_root.join("deploy").join("openillustration-backup.service");
+      let standalone_exec = fs::read_to_string(&standalone_unit)
+        .unwrap_or_default()
+        .lines()
+        .find(|l| l.starts_with("ExecStart="))
+        .map(|l| l["ExecStart=".len()..].to_string())
+        .unwrap_or_default();
+      if start_cmd != backup_abs {
+        println!(
+          "FAIL case 9: window unit ExecStart must be precompiled binary `{backup_abs}`, got `{start_cmd}`"
+        );
+        ctx.failures += 1;
+      } else {
+        println!("PASS case 9: window unit uses precompiled backup-rotate binary");
+      }
+      if standalone_exec != backup_abs {
+        println!(
+          "FAIL case 9: backup unit ExecStart must be precompiled binary `{backup_abs}`, got `{standalone_exec}`"
+        );
+        ctx.failures += 1;
+      } else {
+        println!("PASS case 9: backup unit uses precompiled backup-rotate binary");
+      }
       let systemctl_log = work.join("case9-systemctl.log");
       let case9_backup_dir = ctx.new_backup_dir("case9-backups");
       write_exec(

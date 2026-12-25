@@ -38,7 +38,7 @@ assert_major_numeric() {
 	if [[ ! "$value" =~ ^(0|[1-9][0-9]*)$ ]]; then
 		e2e_stage_fail_early "${label} is not numeric: '${value}'."
 	fi
-	# 巨大整数は算術で 2^64+1 → 1 のようにラップし得るため、backup-rotate.sh と
+	# 巨大整数は算術で 2^64+1 → 1 のようにラップし得るため、backup-rotate.rs と
 	# 同じ「桁数＋辞書順」方式で上限を拒否する（算術は使わない）。先頭ゼロは
 	# 上の正規表現で拒否済みなので、同桁の辞書順は数値順と一致する。
 	# major version は実用上 3 桁程度であり、9 桁 (999999999) を上限とする。
@@ -619,7 +619,7 @@ if ! (cd e2e && npm test -- tests/real-api.spec.ts "${project_args[@]}" --worker
 	report_e2e_failure "real-api"
 fi
 # 残り spec は固定配列にせず e2e/tests から動的に列挙する。
-# doc-numbers（scripts/test-doc-numbers.sh）も e2e/tests/*.spec.ts を動的に
+# doc-numbers（scripts/test-doc-numbers.rs）も e2e/tests/*.spec.ts を動的に
 # 走査して内訳を照合しており、新規 spec を追加したときに doc-numbers と
 # 同じ集合が CI でも実行されるようにするためである。
 # パスに改行や特殊文字が含まれても安全なよう NUL 区切り（-print0 / sort -z /

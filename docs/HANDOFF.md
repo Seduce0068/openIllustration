@@ -116,17 +116,17 @@ cargo deny check advisories
 cargo build -p client --target wasm32-unknown-unknown --locked
 # CI と同じドキュメント／シェル／バックアップ回帰ゲート
 npm ci --ignore-scripts --no-fund
-bash scripts/test-doc-numbers.sh
-for f in scripts/*.sh e2e/*.sh; do bash -n "$f" && shellcheck "$f"; done
-shfmt_out="$(shfmt -l scripts/*.sh e2e/*.sh)"
+rust-script scripts/test-doc-numbers.rs
+for f in e2e/*.sh; do bash -n "$f" && shellcheck "$f"; done
+shfmt_out="$(shfmt -l e2e/*.sh)"
 [[ -z "$shfmt_out" ]] || { printf '%s\n' "$shfmt_out"; exit 1; }
 npx --no-install markdownlint-cli2 "docs/**/*.md" ".amazonq/rules/**/*.md" "todo.md" "README.md" "index.md"
-bash scripts/test-backup-rotate.sh
-bash scripts/test-backup-cron-wrapper.sh
-bash scripts/test-prepare-distribution.sh
+rust-script scripts/test-backup-rotate.rs
+rust-script scripts/test-backup-cron-wrapper.rs
+rust-script scripts/test-prepare-distribution.rs
 # デプロイ前ゲート: 本番相当の環境変数を注入して実行（秘密値は秘密管理基盤から）
 # ダミー本番設定で CI と同じスモークを再現（秘密値は不要）
-( source scripts/doctor-ci-env.sh && cargo run -p server --bin doctor -- --strict )
+( eval "$(rust-script scripts/doctor-ci-env.rs)" && cargo run -p server --bin doctor -- --strict )
 ```
 
 【履歴】2026-11-16 時点では GitHub アカウントの請求/上限によりジョブが開始されなかった
@@ -150,7 +150,7 @@ run 46132362920（commit `f2952f8`）で全ゲート green を確認済み。
 ローカル実行では fmt / clippy / test(workspace: 188件) / deny(licenses, advisories) /
 wasm build / E2E(9件) がすべて成功した（9件は当時値。現在値は TEST_SPECIFICATION を参照）。
 
-配布物のライセンス同梱は `bash scripts/prepare-distribution.sh <出力先>` で生成（LICENSE / NOTICE / DEPENDENCIES.tsv /
+配布物のライセンス同梱は `rust-script scripts/prepare-distribution.rs <出力先>` で生成（LICENSE / NOTICE / DEPENDENCIES.tsv /
 THIRD_PARTY_LICENSES/）。出力先は 0755、LICENSE / NOTICE / DEPENDENCIES.tsv / THIRD_PARTY_LICENSES/*.txt は 0644 で配置
 （ライセンス本文と帰属表示のみの非機微な公開物。`backup-rotate` の秘密データ 0600 とは別契約。生成途中の
 作業ディレクトリは umask 077 で 0700 を維持し、公開直前に読取権限を付与）。
@@ -322,9 +322,9 @@ OIDC の必須項目が揃わない場合、OIDC エンドポイントは 501 �
 - `server/src/bin/verify_backup.rs`: バックアップの構造検証。
 - `server/src/bin/restore_db.rs`: リストア（整合性検証・WAL ガード・上書き拒否・安全コピー・原子的置換）。手順は
   [BACKUP_RESTORE_RUNBOOK.md](BACKUP_RESTORE_RUNBOOK.md)。
-- `scripts/backup-rotate.sh`: バックアップ取得・検証・ローテーション（cron 等からの定期実行用）。`BACKUP_GPG_RECIPIENT` 設定時は GPG 暗号化し平文を削除。
+- `scripts/backup-rotate.rs`: バックアップ取得・検証・ローテーション（cron 等からの定期実行用）。`BACKUP_GPG_RECIPIENT` 設定時は GPG 暗号化し平文を削除。
   `OFFSITE_COPY_CMD` + `OFFSITE_DEST` でオフサイト保存（コピーコマンドのパスと宛先を指定）。`ALERT_CMD` で失敗通知（メッセージ1引数の実行ファイル）。
-- `scripts/test-backup-rotate.sh`: 上記の設定分岐（`expect_failure` 36件＋`expect_success` 16件、計52件の
+- `scripts/test-backup-rotate.rs`: 上記の設定分岐（`expect_failure` 36件＋`expect_success` 16件、計52件の
   `expect_*` 呼び出し）を外部サービスなしで検証する回帰テスト。上限 RETENTION_DAYS=20000 での
   prune 境界テストを含む。`AUDIT_EXPECT_ROOT` 不一致の fail-closed オラクルも含む。
 - `deploy/openillustration-backup.{service,timer,cron}`: systemd / cron の設定例。
@@ -405,7 +405,7 @@ OIDC の必須項目が揃わない場合、OIDC エンドポイントは 501 �
   `verify_audit_log` 14。E2E 推移は 2026-11-20 時点 65 件 → 2026-11-21 時点 66 件 →
   現在 69 件（内訳は [TEST_SPECIFICATION.md](TEST_SPECIFICATION.md) を正とする）。
 - 残る項目は外部サービス接続・HSM・法務判断・外部アンカー・共通 CI ワークフロー変更であり、
-   ローカルで完結するタスクはほぼ解消している。
+  ローカルで完結するタスクはほぼ解消している。
 
 ## 8. 注意事項
 

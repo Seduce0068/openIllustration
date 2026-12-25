@@ -223,21 +223,24 @@ fn run() -> Result<i32, String> {
     )
     .map_err(|e| format!("failed to read wrapper source: {e}"))?;
     let env_file = work.join("backup.env");
-    let dummy_rotate = work.join("bin").join("backup-rotate.sh");
+    let dummy_rotate = work.join("bin").join("backup-rotate");
+    let expected_exec = "/opt/openIllustration/target/release/backup-rotate";
+    if !source.contains(expected_exec) {
+        return Err(format!(
+            "backup-cron-wrapper.rs must exec precompiled binary `{expected_exec}`"
+        ));
+    }
     let wrapper_src_text = source
         .replace(
             "/etc/openillustration/backup.env",
             &env_file.to_string_lossy(),
         )
-        .replace(
-            "/opt/openIllustration/scripts/backup-rotate.sh",
-            &dummy_rotate.to_string_lossy(),
-        );
+        .replace(expected_exec, &dummy_rotate.to_string_lossy());
     let wrapper_src = work.join("wrapper.rs");
     fs::write(&wrapper_src, wrapper_src_text).map_err(|e| e.to_string())?;
     let wrapper = work.join("wrapper");
     let compile = Command::new("rustc")
-        .args(["--edition", "2021"])
+        .args(["--edition", "2021", "-O"])
         .arg(&wrapper_src)
         .arg("-o")
         .arg(&wrapper)
@@ -410,6 +413,18 @@ set -euo pipefail
     );
     h.assert_log_absent("case8 key name absent", "BASH_ENV", &case8_err);
     h.assert_log_absent("case8 value absent", "/tmp/evil.sh", &case8_err);
+
+    println!("=== ケース9: deploy/openillustration-backup.cron が事前コンパイル済みバイナリを参照する ===");
+    let cron_path = repo_root.join("deploy").join("openillustration-backup.cron");
+    let cron_text = fs::read_to_string(&cron_path)
+        .map_err(|e| format!("failed to read {}: {e}", cron_path.display()))?;
+    let expected_cron_bin = "/opt/openIllustration/target/release/backup-cron-wrapper";
+    if cron_text.contains(expected_cron_bin) && !cron_text.contains("/scripts/backup-cron-wrapper.rs") {
+        println!("PASS case9: cron template uses precompiled backup-cron-wrapper binary");
+    } else {
+        println!("FAIL case9: cron template must invoke `{expected_cron_bin}` instead of `.rs`");
+        h.failures += 1;
+    }
 
     Ok(h.failures)
 }

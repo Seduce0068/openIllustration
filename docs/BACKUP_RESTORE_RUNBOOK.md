@@ -50,7 +50,7 @@ generated:
   （[ADR-0013 P2](adr/ADR-0013-deferred-decisions.md) / DEC-07）。
   日次バックアップ窓（03:17、`RandomizedDelaySec=300`）の成功を毎日確認し、
   直近成功世代からの損失が24時間以内に収まることを担保する。成功時に
-  `backup-rotate.sh` が `${BACKUP_DIR}/.last-success`（UTC RFC3339、0600）を公開するため、
+  `backup-rotate.rs` が `${BACKUP_DIR}/.last-success`（UTC RFC3339、0600）を公開するため、
   mtime と内容を確認する。cron 例は 03:55 に実行し `-mmin -120` で当日の成功を
   判定する。当日成功の経過は 3〜38 分、前日成功は 1443 分となるため、閾値を
   1445 分のままにすると前日成功を「新鮮」と誤判定し当日未実行を見逃す。
@@ -101,7 +101,7 @@ gpg --verify "${PREFIX}-${STAMP}.db.gpg.asc" "${PREFIX}-${STAMP}.db.gpg"
 
 ### 暗号文・署名・監査root（3点世代対）の手動 cleanup
 
-`backup-rotate.sh` の自動ローテーション対象は `.db` / `.db.gpg` / `.db.gpg.asc` であり、
+`backup-rotate.rs` の自動ローテーション対象は `.db` / `.db.gpg` / `.db.gpg.asc` であり、
 同世代の `.audit-root` と合わせた3点を世代対として管理する。削除は stamp を明示し、
 ワイルドカード一括削除を行わない。
 
@@ -151,8 +151,23 @@ cargo run -p server --bin backup_db -- \
 検証（テーブル数 / `_migrations`）に失敗した場合も出力を削除し、壊れた
 スナップショットや部分ファイルを残さない（元の失敗理由はそのまま伝わる）。
 
-定期実行には `scripts/backup-rotate.sh` を使う。取得→`verify_backup` 検証→
-`verify_audit_log` 検証→古い世代の削除を一行で行う。取得は停止済みサーバーを前提とし、
+定期実行には `scripts/backup-rotate.rs`（Rust 正本）を事前コンパイルした
+`/opt/openIllustration/target/release/backup-rotate` を使う。本番 systemd unit
+（`ProtectHome=true` / `ProtectSystem=strict` / `ReadWritePaths` 限定）および最小 `PATH` の
+cron 環境で `rust-script` / `rustc` / コンパイルキャッシュへ依存しないよう、配置前に
+`target/release/` へビルドしておく:
+
+```bash
+# Kubuntu / リポジトリルート（ビルド・配置前ゲート）
+cargo build --release -p server --bins
+rustc --edition 2021 -O -o target/release/backup-rotate scripts/backup-rotate.rs
+rustc --edition 2021 -O -o target/release/backup-cron-wrapper scripts/backup-cron-wrapper.rs
+# 配置先で実行可能であることを確認してから timer / cron を有効化する
+test -x /opt/openIllustration/target/release/backup-rotate
+test -x /opt/openIllustration/target/release/backup-cron-wrapper
+```
+
+取得→`verify_backup` 検証→`verify_audit_log` 検証→古い世代の削除を一行で行う。取得は停止済みサーバーを前提とし、
 systemd 版は下記「自動オーケストレーション」が停止と起動を担う（手動で直接呼ぶ場合は
 サーバーを停止してから実行する。稼働中は `backup_db` がロックを検出して拒否する）:
 
@@ -163,7 +178,7 @@ BIN_DIR=/opt/openIllustration/target/release \
 RETENTION_DAYS=30 MIN_KEEP=3 \
 AUDIT_EXPECT_ROOT=<別経路で保存した Merkle root（hex）> \
 DATABASE_URL=file:/var/lib/openillustration/local.db \
-  /opt/openIllustration/scripts/backup-rotate.sh
+  /opt/openIllustration/target/release/backup-rotate
 ```
 
 自動取得では、生成直後の平文 DB（mktemp の作業ディレクトリ）に対して
@@ -177,7 +192,7 @@ DATABASE_URL=file:/var/lib/openillustration/local.db \
 リストア時の手動検証で担保する。
 
 監査ログの空化・末尾切詰めを自動取得時にも検出するには、別経路で保存した
-Merkle root を `AUDIT_EXPECT_ROOT` へ設定する。設定時は `backup-rotate.sh` が
+Merkle root を `AUDIT_EXPECT_ROOT` へ設定する。設定時は `backup-rotate.rs` が
 `verify_audit_log --database-url file:<平文 DB> --expect-root <値>` を実行し、
 外部 root との照合まで自動化する（引数ログやエラー文言へ root 値をエコーしない
 既存契約は維持）。成功時は計算 root を `<prefix>-<stamp>.audit-root`（権限 0600）へ保存し、
@@ -185,7 +200,7 @@ Merkle root を `AUDIT_EXPECT_ROOT` へ設定する。設定時は `backup-rotat
 世代名を使い、root 値は stdout / stderr / `ALERT_CMD` へ出さない。
 **本番起動では `AUDIT_EXPECT_ROOT` の設定が必須**で、未設定・非 UTF-8・
 不正 hex は固定文言で起動拒否（fail-closed）となる。
-`backup-rotate.sh` 自体は未設定時も内部整合性チェックのみを行い、外部 root 照合は行わない
+`backup-rotate.rs` 自体は未設定時も内部整合性チェックのみを行い、外部 root 照合は行わない
 （既存運用を壊さないための後方互換動作）。
 
 ### `AUDIT_EXPECT_ROOT` の段階ロールアウト
@@ -197,7 +212,7 @@ Merkle root を `AUDIT_EXPECT_ROOT` へ設定する。設定時は `backup-rotat
    （秘密管理基盤等、root は非機微な hex）へ保存する。空ログに対して `verify_audit_log` は
    `--expect-root` 未指定でも固定文言で終了コード1となる（空ログを暗黙に有効としない契約）
    ため、空の状態では root を取得できない。この時点では `AUDIT_EXPECT_ROOT` をサーバー環境へ
-   設定しない（`backup-rotate.sh` は未設定でも内部整合性チェックのみで動作する従来契約を維持する）。
+   設定しない（`backup-rotate.rs` は未設定でも内部整合性チェックのみで動作する従来契約を維持する）。
 2. **`doctor --strict`**: 保存した root を `AUDIT_EXPECT_ROOT` へ設定し、本番相当の環境変数を
    注入して `cargo run -p server --bin doctor -- --strict` を実行する。`audit_expect_root`
    カテゴリが警告なし（hex 生値で前後空白なし）であることを確認する。未設定・非 UTF-8・
@@ -209,13 +224,13 @@ Merkle root を `AUDIT_EXPECT_ROOT` へ設定する。設定時は `backup-rotat
    値や生バイトはエラー文言へエコーしない。
 4. **監査ログ更新後の再取得と世代保存**: 監査ログへ新しいエントリが追加されると root が
    変わるため、取得済みバックアップに対して `verify_audit_log` を実行し、成功出力の
-   `audit_chain_digest:` 行の `root=<hex>` を再取得する。`backup-rotate.sh` はこの
+   `audit_chain_digest:` 行の `root=<hex>` を再取得する。`backup-rotate.rs` はこの
    計算 root を `<prefix>-<stamp>.audit-root`（0600）として成果物と同じ stamp 世代で
    公開する（暗号化時も同じ世代名）。root と成果物は世代の対として保管し、
    監査ログ追加以後の照合に使う。
 5. **次回期待値への昇格は明示承認**: 保存した次世代 root を `AUDIT_EXPECT_ROOT` の
    期待値へ昇格するのは運用者の明示的な承認を要する手作業とし、自動上書きを禁止する。
-   `backup-rotate.sh` は保存した root を既存期待値や `backup.env` へ書き戻さない。
+   `backup-rotate.rs` は保存した root を既存期待値や `backup.env` へ書き戻さない。
    不一致が続く場合は、意図的なロールオーバーか監査ログの改ざん・欠落を切り分けてから
    承認する。
 
@@ -224,7 +239,7 @@ Merkle root を `AUDIT_EXPECT_ROOT` へ設定する。設定時は `backup-rotat
 
 - systemd（推奨）: `deploy/openillustration-backup.timer`（毎日 03:17、`Persistent=false`、
   `RandomizedDelaySec=300`）→ `deploy/openillustration-backup-window.service`
-  （停止→`backup-rotate.sh`→起動）。`deploy/openillustration-backup.service` は
+  （停止→`backup-rotate.rs`→起動）。`deploy/openillustration-backup.service` は
   オーケストレーション無しの単体実行用として残す。
 - cron: `deploy/openillustration-backup.cron`（`/etc/cron.d/` に配置）。
   このジョブはラッパーのみを実行し、停止/起動は行わない（root 側スケジューラで行う）。
@@ -236,8 +251,8 @@ cron を選ぶ場合は `systemctl disable --now openillustration-backup.timer` 
 
 導入前に `/etc/openillustration/backup.env`（所有者 `openillustration`、権限 600）へ
 `BACKUP_GPG_RECIPIENT=<GPG 公開鍵のメール/ID>` を設定する。未設定なら
-`backup-rotate.sh` は平文作成を拒否して失敗する（fail-closed）。systemd は
-`EnvironmentFile=-`、cron は `scripts/backup-cron-wrapper.sh` 経由でこのファイルを読む。
+`backup-rotate.rs` は平文作成を拒否して失敗する（fail-closed）。systemd は
+`EnvironmentFile=-`、cron は `scripts/backup-cron-wrapper.rs` 経由でこのファイルを読む。
 同じファイルへ `AUDIT_EXPECT_ROOT=<別経路保存の Merkle root>` も設定する
 （root は非機微な hex だが、本番では必須）。
 
@@ -259,7 +274,7 @@ cron / systemd 共通の通知経路として統一し、`MAILTO` は空にし�
 
 通知経路は2つあり、役割が異なるため混同しない。
 
-- `ALERT_CMD`（`scripts/backup-rotate.sh` が呼ぶ）= **バックアップ詳細の通知**。
+- `ALERT_CMD`（`scripts/backup-rotate.rs` が呼ぶ）= **バックアップ詳細の通知**。
   取得・検証・暗号化・オフサイト転送・ローテーションの失敗時に1引数メッセージで呼び、
   成功時は通知しない。失敗理由や世代などバックアップ固有の情報を伝える。
 - `OnFailure=`（systemd が呼ぶ）= **unit 結果の通知**。
@@ -288,7 +303,7 @@ cron / systemd 共通の通知経路として統一し、`MAILTO` は空にし�
 上限値そのもの（20000 / 1000）は受理し、一つ上の値（20001 / 1001）と
 遥かに大きい値（100000）は拒否する境界値テスト、および上限値で mtime を
 1970 年代に設定した古い世代が実際に prune されるテストを
-`scripts/test-backup-rotate.sh` に置いている。
+`scripts/test-backup-rotate.rs` に置いている。
 
 暗号化は `BACKUP_GPG_RECIPIENT` を設定した場合に行う。未設定では平文作成を拒否し、
 ローカル開発のみ `ALLOW_UNENCRYPTED_BACKUP=1` の明示オプトアウトで許可する
@@ -354,8 +369,8 @@ refusing restore: a live server instance holds the <side> instance lock (<lock p
 `deploy/openillustration-backup-window.service` による自動オーケストレーションを使う
 （下記「自動オーケストレーション」を参照）。手動で再実行する場合はサーバーを停止して
 （SIGTERM、`/ready` が 503 になることを確認して）から `backup_db` または
-`backup-rotate.sh` を実行し、完了後にサーバーを起動して `/health` / `/ready` が 200
-になることを確認する。`scripts/backup-rotate.sh` は単体ではサーバーを停止しないため、
+`backup-rotate.rs` を実行し、完了後にサーバーを起動して `/health` / `/ready` が 200
+になることを確認する。`scripts/backup-rotate.rs` は単体ではサーバーを停止しないため、
 オーケストレーション無しで稼働中に呼ぶと拒否されて失敗する。
 
 ## 自動オーケストレーション（停止→バックアップ→起動）
@@ -368,7 +383,9 @@ systemd 版ではタイマーが窓 unit を起動し、次の順で実行する
    `openillustration-backup-window.service` を起動する。ホスト停止中に逃した実行は補完しないため、
    必要なら手動バックアップで取得する。
 1. `ExecStartPre=+/usr/bin/systemctl stop ${APP_UNIT}` でアプリ unit を停止する。
-1. `ExecStart=/opt/openIllustration/scripts/backup-rotate.sh` で取得・検証・ローテーションを行う。
+1. `ExecStart=/opt/openIllustration/target/release/backup-rotate` で取得・検証・ローテーションを行う
+   （`scripts/backup-rotate.rs` の事前コンパイル済みバイナリ。`ProtectHome=true` / `ProtectSystem=strict`
+   下でも `rust-script` やキャッシュ領域を必要としない）。
 1. `ExecStopPost=+/usr/bin/systemctl start ${APP_UNIT}` でアプリ unit を起動する。
    `Type=oneshot` の `ExecStopPost` は `ExecStartPre` / `ExecStart` の成否にかかわらず
    実行されるため、バックアップ失敗時も起動が保証される。
@@ -377,7 +394,7 @@ systemd 版ではタイマーが窓 unit を起動し、次の順で実行する
 を同梱しているため、導入環境の実 unit 名と一致していることを確認する（`systemctl edit` の drop-in で
 `[Service] Environment=APP_UNIT=<実 unit 名>` を上書き）。`+` 接頭辞は systemd が
 `User=` / `Group=` を無視して当該コマンドを root で実行するものであり、`sudoers` / `polkit`
-での権限付与は不要。`backup-rotate.sh` 自体は `User=openillustration` で実行され、
+での権限付与は不要。`backup-rotate.rs` 自体は `User=openillustration` で実行され、
 成果物の所有者は従来どおり維持される。窓 unit には `ProtectSystem=strict` 等の
 名前空間系サンドボックスを適用済みだが、`CapabilityBoundingSet=` は
 root の `+systemctl` 経路を壊さないため意図的に制限していない。
@@ -449,25 +466,28 @@ systemctl list-timers openillustration-backup.timer
   `deploy/openillustration-backup-alert.service.example` を実宛先へ差し替えて配置し、
   アプリが停止したまま放置されないようにする（上記「配置時の必須ステップ」を参照）。
 
-cron 版は `backup-cron-wrapper.sh` のみを実行し、`systemctl` の stop/start は行わない。
+cron 版は `backup-cron-wrapper.rs` のみを実行し、`systemctl` の stop/start は行わない。
 オーケストレーションが必要なら root 側スケジューラ（上記 systemd timer と窓 unit、
 または root crontab でラッパーの前後に stop/start を置く構成）を使う。
 `openillustration` ユーザーへ `systemctl` 実行権限を与える方式は採らない。
 
 **cron 配置の必須条件**: `deploy/openillustration-backup.cron` のジョブ行は
-`backup-cron-wrapper.sh` のみを実行するため、常時稼働環境では生存 `instance.lock` により
+`backup-cron-wrapper.rs` のみを実行するため、常時稼働環境では生存 `instance.lock` により
 `backup_db` が拒否される。root 側スケジューラで stop→wrapper→start を併設するまで
 ジョブを有効化しないこと。配置後は下記の手動1回実行で成功ログを確認してから有効化する。
 
 ```bash
 echo "== cron 配置後の手動1回実行（root 側オーケストレーション併設後） =="
+# 事前コンパイル済みバイナリの存在確認（backup-cron-wrapper / backup-rotate）
+test -x /opt/openIllustration/target/release/backup-cron-wrapper
+test -x /opt/openIllustration/target/release/backup-rotate
 # cron ジョブ行と同じ環境変数でラッパーを手動実行する
 /usr/bin/runuser -u openillustration -- env \
   BACKUP_DIR=/var/backups/openillustration \
   BIN_DIR=/opt/openIllustration/target/release \
   RETENTION_DAYS=30 MIN_KEEP=3 \
   DATABASE_URL=file:/var/lib/openillustration/local.db \
-  /opt/openIllustration/scripts/backup-cron-wrapper.sh
+  /opt/openIllustration/target/release/backup-cron-wrapper
 # journald / メールで backup_ok: と backup_verification: OK の成功ログを確認してから有効化
 ```
 
@@ -486,7 +506,7 @@ cargo run -p server --bin verify_audit_log -- --database-url file:/path/to/backu
 別経路で保存した root を `--expect-root` に渡すと空化・末尾切り詰めを検出できる
 （手動手順は下記「リストア（復旧訓練）」を参照）。
 両方成功しなければバックアップを本番バックアップとして認めない。
-`backup-rotate.sh` はこの2つを生成直後の平文 DB に対して自動実行し、
+`backup-rotate.rs` はこの2つを生成直後の平文 DB に対して自動実行し、
 `AUDIT_EXPECT_ROOT` 設定時は同じ root 照合も自動で行う。失敗時は fail-closed となる
 （上記「バックアップ取得」を参照）。
 
@@ -614,7 +634,7 @@ safety copy / staging tmp の作成が途中失敗した場合は部分ファイ
 権限 `0600`（所有者のみ読み書き）で作成する。staging tmp も `0600` で生成し、
 safety copy を target へ書き戻すロールバック時も `0600` を維持する（umask 非依存）。
 
-- **GPG / RETENTION の対象外**: safety copy は暗号化されず、`backup-rotate.sh` の
+- **GPG / RETENTION の対象外**: safety copy は暗号化されず、`backup-rotate.rs` の
   ローテーション対象（`.db` / `.db.gpg`）にも含まれない。平文のまま残るため、
   バックアップ先以外へコピーしたり共有したりしないこと。
 - **保持期間の目安**: 7 日。復元結果の確認が終わり、以降の使用見込みがなければ
@@ -679,7 +699,7 @@ rm -- /path/to/local.db.pre-restore-<timestamp>
 
 ## テスト前提条件の扱い（数値不変）
 
-- `scripts/test-backup-rotate.sh` のケース8は実 gpg による暗号化→復号→バイト一致を検証する。
+- `scripts/test-backup-rotate.rs` のケース8は実 gpg による暗号化→復号→バイト一致を検証する。
   gpg 不在・使い捨て鍵生成失敗・fingerprint 取得失敗時、ローカルは `SKIP case 8: <理由>`
   （PASS とは別の専用出力）とし、CI（`CI` 設定時）は `FAIL case 8: required precondition
   missing in CI (<理由>)` として失敗させる。CI runner には `.github/workflows/ci.yml` の

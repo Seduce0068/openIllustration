@@ -127,15 +127,15 @@ cargo test -p common
 
 # CI と同じローカル再現ゲート（手元で緑にしてから push する）
 set -euo pipefail
-rust-script scripts/test-doc-numbers.rs  # 互換: bash scripts/test-doc-numbers.sh
-for f in scripts/*.sh e2e/*.sh; do bash -n "$f" && shellcheck "$f"; done
-shfmt_out="$(shfmt -l scripts/*.sh e2e/*.sh)"
+rust-script scripts/test-doc-numbers.rs
+for f in e2e/*.sh; do bash -n "$f" && shellcheck "$f"; done
+shfmt_out="$(shfmt -l e2e/*.sh)"
 [[ -z "$shfmt_out" ]] || { printf '%s\n' "$shfmt_out"; exit 1; }
 npx --no-install markdownlint-cli2 "docs/**/*.md" ".amazonq/rules/**/*.md" "todo.md" "README.md" "index.md"
 npm audit --audit-level=high && npm audit --prefix e2e --audit-level=high && npm audit --prefix client --audit-level=high
-rust-script scripts/test-backup-rotate.rs  # 互換: bash scripts/test-backup-rotate.sh
-rust-script scripts/test-backup-cron-wrapper.rs  # 互換: bash scripts/test-backup-cron-wrapper.sh
-rust-script scripts/test-prepare-distribution.rs  # 互換: bash scripts/test-prepare-distribution.sh
+rust-script scripts/test-backup-rotate.rs
+rust-script scripts/test-backup-cron-wrapper.rs
+rust-script scripts/test-prepare-distribution.rs
 
 # E2E（開発用・ローカル反復向け。初回は cd e2e && npm ci）
 # 前提: Google Chrome 120〜140（MIN_CHROME_MAJOR / MAX_CHROME_MAJOR）・trunk v0.21.14・Node 22.12 以上。
@@ -174,7 +174,7 @@ DB 接続3 CLI（`backup_db` / `sign_audit_export` / `verify_audit_log`）は
 ```bash
 # Kubuntu / リポジトリルート
 # ダミー本番設定で CI と同じスモークを再現（秘密値は不要）
-( source scripts/doctor-ci-env.sh && cargo run -p server --bin doctor -- --strict )
+( eval "$(rust-script scripts/doctor-ci-env.rs)" && cargo run -p server --bin doctor -- --strict )
 cargo run -p server --bin backup_db -- --database-url file:/path/to/local.db --output /path/to/backup.db
 cargo run -p server --bin verify_backup -- --input /path/to/backup.db
 # 既存 DB を原子的に置換します。safety copy は <target>.pre-restore-<timestamp> に平文で残るため、
@@ -190,6 +190,10 @@ cargo run -p server --bin verify_audit_log -- --database-url file:/path/to/local
 各コマンドの前提・失敗時の扱い・復旧手順は
 [バックアップ・リストア Runbook](docs/BACKUP_RESTORE_RUNBOOK.md) と
 [監査エクスポート Runbook](docs/AUDIT_EXPORT_RUNBOOK.md) を参照してください。
+本番の systemd / cron 配置では、`ProtectHome=true` / `ProtectSystem=strict` や最小 `PATH` 下で
+`rust-script` に依存しないよう、`scripts/backup-rotate.rs` と `scripts/backup-cron-wrapper.rs` を
+`rustc --edition 2021 -O` で `target/release/` へ事前コンパイルして配置します（手順は
+[バックアップ・リストア Runbook](docs/BACKUP_RESTORE_RUNBOOK.md) を参照）。
 7 つの運用 CLI のうち `doctor` は設定診断専用の別契約で DB トークンを扱わない。
 残り6つ（`backup_db` / `restore_db` / `sign_audit_export` / `verify_audit_log` /
 `verify_audit_export` / `verify_backup`）はすべて `--database-token` を拒否する

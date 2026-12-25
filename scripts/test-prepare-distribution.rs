@@ -41,13 +41,13 @@ fn sh(program: &str, args: &[&str], envs: &[(&str, &str)], cwd: Option<&Path>, l
 fn find_repo_root() -> PathBuf {
     if let Ok(v) = env::var("REPO_ROOT") {
         let p = PathBuf::from(v);
-        if p.join("scripts").join("prepare-distribution.sh").exists() {
+        if p.join("scripts").join("prepare-distribution.rs").exists() {
             return p;
         }
     }
     let mut cur = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     loop {
-        if cur.join("scripts").join("prepare-distribution.sh").exists() {
+        if cur.join("scripts").join("prepare-distribution.rs").exists() {
             return cur;
         }
         if !cur.pop() {
@@ -59,12 +59,28 @@ fn find_repo_root() -> PathBuf {
 
 fn main() {
     let repo_root = find_repo_root();
-    let script = repo_root.join("scripts").join("prepare-distribution.sh");
-    let script_str = script.to_string_lossy().to_string();
+    let script_src = repo_root.join("scripts").join("prepare-distribution.rs");
 
     let work = env::temp_dir().join(format!("rustify-tpd-work-{}", std::process::id()));
     let _ = fs::remove_dir_all(&work);
     fs::create_dir_all(&work).expect("create work dir");
+
+    let script = work.join("prepare-distribution-bin");
+    let compile = Command::new("rustc")
+        .args(["--edition", "2021"])
+        .arg(&script_src)
+        .arg("-o")
+        .arg(&script)
+        .output()
+        .expect("failed to run rustc");
+    if !compile.status.success() {
+        eprintln!(
+            "rustc failed to compile prepare-distribution.rs: {}",
+            String::from_utf8_lossy(&compile.stderr)
+        );
+        exit(1);
+    }
+    let script_str = script.to_string_lossy().to_string();
 
     let bin_dir = work.join("bin");
     fs::create_dir_all(&bin_dir).expect("bin dir");
@@ -187,7 +203,7 @@ esac
     // Case1
     {
         let envs = [("DUMMY_FIXTURE_DIR", dummy_fixture_dir.as_str()), ("PATH", dummy_path.as_str())];
-        let (ok, _, _) = sh("bash", &[&script_str, &normal_out.to_string_lossy()], &envs, None, &log_path);
+        let (ok, _, _) = sh(&script_str, &[&normal_out.to_string_lossy()], &envs, None, &log_path);
         if ok { println!("PASS case1 generate"); } else { println!("FAIL case1 generate: expected success but failed"); let _ = fs::read_to_string(&log_path).map(|s| eprintln!("{}", s)); failures += 1; }
     }
     // assert_present normal
@@ -212,7 +228,7 @@ esac
     // Case2
     {
         let envs = [("DUMMY_FIXTURE_DIR", dummy_fixture_dir.as_str()), ("PATH", dummy_path.as_str())];
-        let (ok, _, _) = sh("bash", &[&script_str, &consistency_out.to_string_lossy()], &envs, None, &log_path);
+        let (ok, _, _) = sh(&script_str, &[&consistency_out.to_string_lossy()], &envs, None, &log_path);
         if ok { println!("PASS case2 generate"); } else { println!("FAIL case2 generate: expected success but failed"); let _ = fs::read_to_string(&log_path).map(|s| eprintln!("{}", s)); failures += 1; }
     }
     // assert_notice_matches_tsv
@@ -247,7 +263,7 @@ esac
     // Case3 deny failure
     {
         let envs = [("DUMMY_FIXTURE_DIR", dummy_fixture_dir.as_str()), ("PATH", dummy_path.as_str()), ("DUMMY_CARGO_DENY_FAIL", "1")];
-        let (ok, _, _) = sh("bash", &[&script_str, &fail_out.to_string_lossy()], &envs, None, &log_path);
+        let (ok, _, _) = sh(&script_str, &[&fail_out.to_string_lossy()], &envs, None, &log_path);
         if ok { println!("FAIL case3 deny failure: expected failure but succeeded"); let _ = fs::read_to_string(&log_path).map(|s| eprintln!("{}", s)); failures += 1; } else { println!("PASS case3 deny failure"); }
     }
     // assert_absent fail_out
@@ -270,7 +286,7 @@ esac
     }
     {
         let envs = [("DUMMY_FIXTURE_DIR", dummy_fixture_dir.as_str()), ("PATH", dummy_path.as_str())];
-        let (ok, _, _) = sh("bash", &[&script_str, &existing_out.to_string_lossy()], &envs, None, &log_path);
+        let (ok, _, _) = sh(&script_str, &[&existing_out.to_string_lossy()], &envs, None, &log_path);
         if ok { println!("PASS case4 generate over existing"); } else { println!("FAIL case4 generate over existing: expected success but failed"); let _ = fs::read_to_string(&log_path).map(|s| eprintln!("{}", s)); failures += 1; }
     }
     {
@@ -332,7 +348,7 @@ esac
     let missing_license_out = work.join("out-missing-license");
     {
         let envs = [("DUMMY_FIXTURE_DIR", dummy_fixture_dir.as_str()), ("PATH", dummy_path.as_str()), ("DUMMY_METADATA_MISSING_LICENSE", "1")];
-        let (ok, _, _) = sh("bash", &[&script_str, &missing_license_out.to_string_lossy()], &envs, None, &log_path);
+        let (ok, _, _) = sh(&script_str, &[&missing_license_out.to_string_lossy()], &envs, None, &log_path);
         if ok { println!("FAIL case5 missing license file: expected failure but succeeded"); let _ = fs::read_to_string(&log_path).map(|s| eprintln!("{}", s)); failures += 1; } else { println!("PASS case5 missing license file"); }
     }
     {
@@ -348,7 +364,7 @@ esac
     let preserved_snapshot = work.join("out-preserved-snapshot");
     {
         let envs = [("DUMMY_FIXTURE_DIR", dummy_fixture_dir.as_str()), ("PATH", dummy_path.as_str())];
-        let (ok, _, _) = sh("bash", &[&script_str, &preserved_out.to_string_lossy()], &envs, None, &log_path);
+        let (ok, _, _) = sh(&script_str, &[&preserved_out.to_string_lossy()], &envs, None, &log_path);
         if ok { println!("PASS case6 prepare baseline"); } else { println!("FAIL case6 prepare baseline: expected success but failed"); let _ = fs::read_to_string(&log_path).map(|s| eprintln!("{}", s)); failures += 1; }
     }
     // cp -a snapshot
@@ -373,7 +389,7 @@ esac
     }
     {
         let envs = [("DUMMY_FIXTURE_DIR", dummy_fixture_dir.as_str()), ("PATH", dummy_path.as_str()), ("DUMMY_METADATA_MISSING_LICENSE", "1")];
-        let (ok, _, _) = sh("bash", &[&script_str, &preserved_out.to_string_lossy()], &envs, None, &log_path);
+        let (ok, _, _) = sh(&script_str, &[&preserved_out.to_string_lossy()], &envs, None, &log_path);
         if ok { println!("FAIL case6 missing license preserves existing: expected failure but succeeded"); let _ = fs::read_to_string(&log_path).map(|s| eprintln!("{}", s)); failures += 1; } else { println!("PASS case6 missing license preserves existing"); }
     }
     // diff -r -q
@@ -458,7 +474,7 @@ esac
     }
     {
         let envs = [("DUMMY_FIXTURE_DIR", dummy_fixture_dir.as_str()), ("PATH", dummy_path.as_str())];
-        let (ok, _, _) = sh("bash", &[&script_str, &perm_out.to_string_lossy()], &envs, None, &log_path);
+        let (ok, _, _) = sh(&script_str, &[&perm_out.to_string_lossy()], &envs, None, &log_path);
         if ok { println!("PASS case7 generate"); } else { println!("FAIL case7 generate: expected success but failed"); let _ = fs::read_to_string(&log_path).map(|s| eprintln!("{}", s)); failures += 1; }
     }
     // assert_public_permissions
@@ -504,9 +520,9 @@ esac
     // Case8-12 repo copy
     let repo_copy = work.join("repo-copy");
     fs::create_dir_all(repo_copy.join("scripts")).expect("d");
-    fs::copy(&script, repo_copy.join("scripts").join("prepare-distribution.sh")).expect("copy script");
+    let copy_script = repo_copy.join("scripts").join("prepare-distribution-bin");
+    fs::copy(&script, &copy_script).expect("copy script");
     fs::copy(repo_root.join("LICENSE"), repo_copy.join("LICENSE")).expect("copy license");
-    let copy_script = repo_copy.join("scripts").join("prepare-distribution.sh");
     let copy_script_str = copy_script.to_string_lossy().to_string();
 
     // Case8
@@ -515,10 +531,10 @@ esac
         // expect failure with arg dist/../escape
         let arg = format!("{}/dist/../escape", repo_copy.to_string_lossy());
         let envs = [("PATH", dummy_path.as_str())];
-        let (ok, _, _) = sh("bash", &[&copy_script_str, &arg], &envs, None, &log_path);
+        let (ok, _, _) = sh(&copy_script_str, &[&arg], &envs, None, &log_path);
         if ok { println!("FAIL case8 dotdot suffix rejected: expected failure but succeeded"); failures += 1; } else { println!("PASS case8 dotdot suffix rejected"); }
         let arg2 = "../escape".to_string();
-        let (ok, _, _) = sh("bash", &[&copy_script_str, &arg2], &envs, None, &log_path);
+        let (ok, _, _) = sh(&copy_script_str, &[&arg2], &envs, None, &log_path);
         // cwd should be? original runs from wherever; relative ../escape resolves against cwd. Run with cwd repo_copy? bash script resolves repo_root from script, out_dir relative to cwd. Original test runs bash "$copy_script" "../escape" from current cwd (probably repo? Actually test script cwd is original cwd when running tests, not repo_copy). Hmm.
         // To match, run with cwd = work? Let's just run; if fails expected. 
         if ok { println!("FAIL case8 dotdot prefix rejected: expected failure but succeeded"); failures += 1; } else { println!("PASS case8 dotdot prefix rejected"); }
@@ -534,9 +550,9 @@ esac
     // Case9
     {
         let envs = [("PATH", dummy_path.as_str())];
-        let (ok, _, _) = sh("bash", &[&copy_script_str, &repo_copy.to_string_lossy()], &envs, None, &log_path);
+        let (ok, _, _) = sh(&copy_script_str, &[&repo_copy.to_string_lossy()], &envs, None, &log_path);
         if ok { println!("FAIL case9 repo_root rejected: expected failure but succeeded"); failures += 1; } else { println!("PASS case9 repo_root rejected"); }
-        let (ok, _, _) = sh("bash", &[&copy_script_str, &work.to_string_lossy()], &envs, None, &log_path);
+        let (ok, _, _) = sh(&copy_script_str, &[&work.to_string_lossy()], &envs, None, &log_path);
         if ok { println!("FAIL case9 ancestor rejected: expected failure but succeeded"); failures += 1; } else { println!("PASS case9 ancestor rejected"); }
     }
     if !repo_copy.join("LICENSE").exists() {
@@ -559,7 +575,7 @@ esac
     let out_no_jq = work.join("out-no-jq");
     let no_tools_path = no_tools_bin.to_string_lossy().to_string();
     {
-        let (ok, _, _) = sh("/bin/bash", &[&copy_script_str, &out_no_jq.to_string_lossy()], &[("PATH", no_tools_path.as_str())], None, &log_path);
+        let (ok, _, _) = sh(&copy_script_str, &[&out_no_jq.to_string_lossy()], &[("PATH", no_tools_path.as_str())], None, &log_path);
         // original uses env PATH=... /bin/bash script out
         if ok { println!("FAIL case10 jq not found: expected failure but succeeded"); failures += 1; } else { println!("PASS case10 jq not found"); }
     }
@@ -576,7 +592,7 @@ esac
     let out_no_cargo = work.join("out-no-cargo");
     let no_cargo_path = no_cargo_bin.to_string_lossy().to_string();
     {
-        let (ok, _, _) = sh("/bin/bash", &[&copy_script_str, &out_no_cargo.to_string_lossy()], &[("PATH", no_cargo_path.as_str())], None, &log_path);
+        let (ok, _, _) = sh(&copy_script_str, &[&out_no_cargo.to_string_lossy()], &[("PATH", no_cargo_path.as_str())], None, &log_path);
         if ok { println!("FAIL case10 cargo not found: expected failure but succeeded"); failures += 1; } else { println!("PASS case10 cargo not found"); }
     }
     if !out_no_jq.exists() && !out_no_cargo.exists() {
@@ -641,7 +657,7 @@ exec "${DUMMY_CARGO_REAL}" "$@"
         // need env lifetime; build vec of owned strings? sh takes &[(&str,&str)]. Use static-ish via temporary variables.
         let path_env = format!("{}:{}", signal_bin_str, dummy_path);
         let envs = [("PATH", path_env.as_str()), ("DUMMY_CARGO_REAL", cargo_real_str.as_str()), ("SIGNAL_NAME", signal_name), ("DUMMY_FIXTURE_DIR", dummy_fixture_dir.as_str())];
-        let (ok, _, _) = sh("bash", &[&copy_script_str, &signal_out.to_string_lossy()], &envs, None, &log_path);
+        let (ok, _, _) = sh(&copy_script_str, &[&signal_out.to_string_lossy()], &envs, None, &log_path);
         if ok { println!("FAIL case11 {} triggers rollback: expected failure but succeeded", signal_name); failures += 1; } else { println!("PASS case11 {} triggers rollback", signal_name); }
         // diff snapshot
         let out = Command::new("diff").args(["-r", "-q", &signal_snapshot.to_string_lossy(), &signal_out.to_string_lossy()]).output();
@@ -695,7 +711,7 @@ exec /bin/rm "$@"
     let delete_path_env = format!("{}:{}", rm_fail_path, dummy_path);
     {
         let envs = [("PATH", delete_path_env.as_str()), ("DUMMY_FIXTURE_DIR", dummy_fixture_dir.as_str())];
-        let (ok, _, _) = sh("bash", &[&copy_script_str, &delete_fail_out.to_string_lossy()], &envs, None, &log_path);
+        let (ok, _, _) = sh(&copy_script_str, &[&delete_fail_out.to_string_lossy()], &envs, None, &log_path);
         if ok { println!("FAIL case12 old artifact deletion failure: expected failure but succeeded"); failures += 1; } else { println!("PASS case12 old artifact deletion failure"); }
     }
     let marker = fs::read_to_string(delete_fail_out.join("marker")).unwrap_or_default();
@@ -731,7 +747,7 @@ exec /bin/rm "$@"
     let empty_out = repo_copy.join("out-empty-metadata");
     {
         let envs = [("DUMMY_FIXTURE_DIR", dummy_fixture_dir.as_str()), ("PATH", dummy_path.as_str()), ("DUMMY_METADATA_EMPTY", "1")];
-        let (ok, _, _) = sh("bash", &[&script_str, &empty_out.to_string_lossy()], &envs, None, &log_path);
+        let (ok, _, _) = sh(&script_str, &[&empty_out.to_string_lossy()], &envs, None, &log_path);
         if ok { println!("FAIL case13 zero dependency metadata: expected failure but succeeded"); let _ = fs::read_to_string(&log_path).map(|s| eprintln!("{}", s)); failures += 1; } else { println!("PASS case13 zero dependency metadata"); }
     }
     {

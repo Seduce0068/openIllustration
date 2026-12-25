@@ -160,7 +160,7 @@ fn main() {
         env::set_var(key, value);
     }
 
-    let err = Command::new("/opt/openIllustration/scripts/backup-rotate.sh").exec();
+    let err = Command::new("/opt/openIllustration/target/release/backup-rotate").exec();
     eprintln!("Failed to execute backup-rotate: {}", err);
     exit(1);
 }

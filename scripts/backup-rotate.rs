@@ -308,6 +308,14 @@ fn run() -> Result<(), i32> {
 
     let audit_expect_root = env::var("AUDIT_EXPECT_ROOT").unwrap_or_default();
 
+    if !alert_cmd.is_empty() {
+        if !is_executable(Path::new(&alert_cmd)) {
+            eprintln!("ALERT_CMD is not executable: {}", alert_cmd);
+            return Err(1);
+        }
+        *ALERT_CMD.lock().unwrap_or_else(|e| e.into_inner()) = Some(alert_cmd.clone());
+    }
+
     // prefix validation
     if !valid_prefix(&prefix) {
         eprintln!("invalid BACKUP_PREFIX: use letters, digits, '.', '_' or '-' (no '..')");
@@ -372,13 +380,6 @@ fn run() -> Result<(), i32> {
     if !offsitecopy.is_empty() && !is_executable(Path::new(&offsitecopy)) {
         eprintln!("OFFSITE_COPY_CMD is not executable: {}", offsitecopy);
         return Err(1);
-    }
-    if !alert_cmd.is_empty() {
-        if !is_executable(Path::new(&alert_cmd)) {
-            eprintln!("ALERT_CMD is not executable: {}", alert_cmd);
-            return Err(1);
-        }
-        *ALERT_CMD.lock().unwrap_or_else(|e| e.into_inner()) = Some(alert_cmd.clone());
     }
 
     // backup_dir checks
@@ -652,6 +653,8 @@ fn run() -> Result<(), i32> {
 
     // read rotation list
     let data = fs::read(&rotation_list_path).map_err(|_| 1)?;
+    let _ = fs::remove_file(&rotation_list_path);
+    *ROTATION_LIST.lock().unwrap_or_else(|e| e.into_inner()) = None;
     let mut files: Vec<PathBuf> = Vec::new();
     for chunk in data.split(|&b| b == 0) {
         if !chunk.is_empty() {

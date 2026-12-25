@@ -228,10 +228,10 @@ generated:
   連鎖に加え `log_id` の連続性と entry_hash 列の Merkle root を出力し、別経路で保存した root を `--expect-root`
   に渡すと末尾切り詰め・欠落を検出できる（実測で検出確認済み）。エントリハッシュは v2（長さプレフィックス付き正規化）を生成し、v1（既存互換）も検証できる。これは計算整合性の確認であり、
   第三者検証可能な監査方式・公開範囲・運用の代替ではない。root の外部保存・公開は各デプロイの運用者が行う。
-  `scripts/backup-rotate.sh` は `AUDIT_EXPECT_ROOT` が設定されていれば同じ root を
+  `scripts/backup-rotate.rs` は `AUDIT_EXPECT_ROOT` が設定されていれば同じ root を
   `verify_audit_log --expect-root` へ自動で渡し、取得直後の検証で空化・末尾切詰めを検出する。
   監査ログ更新後は `verify_audit_log` の計算 root（`audit_chain_digest:` 行の `root=<hex>`）を
-  再取得し、`backup-rotate.sh` が成果物と同じ stamp の `.audit-root`（0600）として世代保存する
+  再取得し、`backup-rotate.rs` が成果物と同じ stamp の `.audit-root`（0600）として世代保存する
   （暗号化時も同じ世代名、root 値は stdout / stderr / ALERT へエコーしない）。次回期待値への
   昇格は運用者の明示承認を要する手作業とし、スクリプトは期待値を自動上書きしない。
   リストアでは復元対象世代に紐付いた root を `--expect-root` へ渡す。
@@ -239,7 +239,7 @@ generated:
   不正 hex（空・空白のみ・前後空白付きを含む）を固定文言で起動拒否し、値・バイトはエコーしない。
   判定は共有ヘルパ `production_audit_expect_root_error` が担い、`production_config_errors` と
   同じ設定フェーズ（DB 接続・マイグレーション・instance.lock・FK 検査より前）で検証する。
-  `backup-rotate.sh` 自体は未設定時も内部整合性チェックのみで動作する従来契約を維持し、
+  `backup-rotate.rs` 自体は未設定時も内部整合性チェックのみで動作する従来契約を維持し、
   （既存運用を壊さない）うえで、verify_audit_log / verify_audit_export の双方で root 値はエラー文言へエコーしない。
   `doctor` は同じ共有判定を `audit_expect_root` カテゴリの固定文言警告へ反映し、
   値はエコーしない（既定は警告のみ、
@@ -376,14 +376,14 @@ generated:
   `ExecStopPost` は成否にかかわらず実行されるため、バックアップ失敗時もアプリ unit が起動する。
   cron 版はラッパーのみを実行し、停止/起動は root 側スケジューラが担う（`openillustration`
   ユーザーへ `systemctl` 権限を与えない）。窓の前後で `/ready` 503 → `/health` / `/ready` 200
-  を確認し、再起動失敗は unit 結果をアラート対象にする。`scripts/backup-rotate.sh` 単体は
+  を確認し、再起動失敗は unit 結果をアラート対象にする。`scripts/backup-rotate.rs` 単体は
   サーバーを停止しないため、オーケストレーション無しの稼働中実行は拒否されて失敗する。
   暗号化成果物は `<stamp>.db.gpg` で、復元時は `gpg --decrypt` の復号先を `RESTORED_DB` に
   統一する。`verify_backup --input "$RESTORED_DB"` の成功を前提に、
   `restore_db --backup "$RESTORED_DB"` を実行する（Runbook「リストア（復旧訓練）」参照）。
   初回復元（safety copy なし）で公開後の再検証が失敗した場合は、公開した target を削除して
   復元前の状態へ戻し、削除自体が失敗した場合はその旨を元のエラーへ併記する。
-  `deploy/openillustration-backup.cron` のジョブ行は `backup-cron-wrapper.sh` のみを実行し、
+  `deploy/openillustration-backup.cron` のジョブ行は `backup-cron-wrapper.rs` のみを実行し、
   常時稼働環境では `instance.lock` で拒否されるため、root 側スケジューラで
   stop→wrapper→start を併設するまで有効化しない。配置後は手動1回実行して成功ログを確認する。
   詳細は [BACKUP_RESTORE_RUNBOOK.md](BACKUP_RESTORE_RUNBOOK.md) を参照。
@@ -470,7 +470,7 @@ generated:
   `BACKUP_GPG_RECIPIENT` 未設定、`OFFSITE_COPY_CMD` / `OFFSITE_DEST` の片方だけ設定、
   `ALERT_CMD` に実行不可のパスを指定した場合に固定文言で警告し、設定値は出力しない。
   `OFFSITE_COPY_CMD` に実行不可のパスを指定した場合も、ALERT_CMD と同じ
-  `is_executable_file` 判定で固定文言警告する（`backup-rotate.sh` の fail-closed と同契約、
+  `is_executable_file` 判定で固定文言警告する（`backup-rotate.rs` の fail-closed と同契約、
   カテゴリ数は不変）。
 - `age_policy` カテゴリは年齢判定の基準日（`TZ`）も診断する。`TZ` 未設定で UTC へ
   フォールバックする場合、`AGE_TARGET_REGIONS` に対して基準日のオフセットが不整合な場合に
@@ -586,7 +586,7 @@ generated:
 | `DATABASE_TOKEN` | 任意 | 空 | リモートlibSQLの認証トークン。`sign_audit_export` は環境変数からのみ読み、`--database-token` はエラーとなる（argv 露出対策）。`--database-token` は7つの運用CLIすべてが拒否するが、`DATABASE_TOKEN` 環境変数を使用するのは`backup_db` / `sign_audit_export` / `verify_audit_log` の3CLIのみ。`restore_db`（ローカルDBのみ）と`verify_backup` / `verify_audit_export`（DB非接続）はトークン自体を使わない。サーバー `run()` と doctor の FK 検査用 DB 接続も `common::env::read_env` で同じ値を読み、非 UTF-8 は `sign_audit_export` の `database_token_from_env_value` と同じ契約で固定文言 `DATABASE_TOKEN must be a valid UTF-8 string` の起動拒否／doctor 警告（fail-closed）へ倒す（未設定は空文字、UTF-8 はその値）。値・生バイトはエコーしない。`doctor --strict` は同じ判定を `production` カテゴリの警告へ反映するため、起動拒否なのに `23 check(s), 0 problem(s)` となる false pass は起こらない（check23 不変）。 |
 | `ALLOWED_ORIGINS` | 本番では必須 | 開発用オリジン3件（`ALLOW_MOCK_AUTH=1` のときのみ） | CORS許可オリジン（カンマ区切り。開発 mock 時は有効な `http(s)://` のみ、本番相当では `https://` で始まり userinfo / path / query / loopback を含まないオリジンのみ。末尾スラッシュは除去）。`null` は設定不可（起動時に無視し、`/auth/refresh` の完全一致検査にも入れない）。信頼できないサブドメインを入れない。本番相当（`ALLOW_MOCK_AUTH` 無効）では未設定・非 UTF-8・空・全不正（有効な `https` オリジンが1つも無い場合）を起動拒否（fail-closed、値・オリジンはエコーしない）。判定は共有ヘルパ `production_allowed_origins_error` が担い、実パーサは `is_production_https_origin`（`client` の `is_https_non_local_origin` と同基準）を共有する。`run()` の設定フェーズと `doctor` の `allowed_origins` カテゴリが同じ固定文言を返す（`doctor` は既定で警告のみ、`--strict` のときだけ失敗）。 |
 | `LOG_FORMAT` | 任意 | 未設定（テキスト） | `json` のとき1行1JSONの構造化ログを出力。未設定はテキスト形式（詳細は OPERATIONAL_POLICY のログ節）。読取は `common::env::read_env` に一本化し、未設定と `json` / `text`（大小文字不問）のみ受理。タイポ・非 UTF-8 は固定文言 `LOG_FORMAT must be json or text; using text (invalid value)` の警告のうえテキスト形式へフォールバックし、`doctor` の `production` カテゴリが同じ判定で `--strict` の警告対象にする（値・生バイトはエコーしない）。 |
-| `RETENTION_DAYS` | バックアップ運用 | 30 | `backup-rotate.sh` の保持日数。0 以上で先頭ゼロなし。 |
+| `RETENTION_DAYS` | バックアップ運用 | 30 | `backup-rotate.rs` の保持日数。0 以上で先頭ゼロなし。 |
 | `MIN_KEEP` | バックアップ運用 | 3 | 最低保持世代数。1 以上。 |
 | `IPFS_MAX_ATTEMPTS` | 任意 | 1 | ネットワークエラー時に各 IPFS ゲートウェイを再試行する回数（1〜5、範囲外は1）。HTTP エラー・サイズ超過・チェックサム不一致は再試行しない。 |
 | `OIDC_REQUIRED_ACR` | 本番では必須（開発は任意） | 未設定 | 要求する ID トークンの `acr`（カンマ区切り、いずれか一致）。設定時にクレーム欠落/不一致なら認証拒否（fail-closed）。 |
@@ -633,8 +633,8 @@ generated:
 | `ALLOW_IPV4_LOCALHOST` | 開発専用 | 無効 | 受理値は `1`/`true`（有効）と `0`/`false`（無効）のみ。`1`/`true` で127.0.0.0/8からのアクセスを許可する。本番では設定しない。有効時は `doctor --strict` の警告対象。受理値外は起動時に警告のうえ per-request 判定で `false`（IPv4 不許可、fail-closed）とし、`doctor` の `ipv4_localhost` カテゴリでも警告。 |
 | `ALLOW_UNENCRYPTED_BACKUP` | 開発専用 | `0` | `1` で平文バックアップを許可する。ローカル開発専用の明示オプトアウト。オフサイト保存設定時は拒否。本番では設定しない。 |
 | `BACKUP_GPG_RECIPIENT` | 本番では必須 | 未設定 | GPG 公開鍵のメール/ID。設定時にバックアップを GPG 暗号化する。未設定時は平文作成を拒否（fail-closed）。gpg（または `GPG_BIN`）不在時も失敗する。 |
-| `AUDIT_EXPECT_ROOT` | 本番起動必須（開発 mock 時のみ任意） | 未設定 | 別経路で保存した監査 Merkle root（64桁 hex、大小文字混在可・前後空白不可、非機微）。設定時は `backup-rotate.sh` が `verify_audit_log --expect-root` へ渡し、監査ログの空化・末尾切詰めを自動検証で検出する。本番相当（`ALLOW_MOCK_AUTH` 無効）では未設定・非 UTF-8・不正 hex（空・空白のみ・前後空白付きを含む）を固定文言で起動拒否（fail-closed、値・バイトはエコーしない）。判定は共有ヘルパ `production_audit_expect_root_error` が担い、DB 接続・マイグレーション・instance.lock・FK 検査より前に検証する。`doctor` は同じ判定を `audit_expect_root` カテゴリの固定文言警告へ反映する（値は非エコー、既定は警告のみで `--strict` のときだけ失敗）。`backup-rotate.sh` 自体は未設定時も内部整合性チェックのみで動作する従来契約を維持し、verify_audit_log / verify_audit_export の双方で root 値はエラー文言へエコーしない。監査ログ更新時は `verify_audit_log` の計算 root を `<prefix>-<stamp>.audit-root`（0600）へ世代保存し、成果物と同じ stamp 名で公開する（暗号化時も同じ世代名、root 値は stdout/stderr/ALERT 非エコー）。次回期待値への昇格は運用者明示承認の手作業で自動上書きしない。リストア時は復元対象世代に紐付いた root を `--expect-root` に渡す。 |
-| `BACKUP_ENV_FILE` | 任意 | `/etc/openillustration/backup.env` | cron 版は `backup-cron-wrapper.sh` がこのパスを読む。systemd 版はこの変数を使わず、`EnvironmentFile=` の固定パス（同パス）から読む。権限600・所有者固定、秘密情報は配布物へ含めない。 |
+| `AUDIT_EXPECT_ROOT` | 本番起動必須（開発 mock 時のみ任意） | 未設定 | 別経路で保存した監査 Merkle root（64桁 hex、大小文字混在可・前後空白不可、非機微）。設定時は `backup-rotate.rs` が `verify_audit_log --expect-root` へ渡し、監査ログの空化・末尾切詰めを自動検証で検出する。本番相当（`ALLOW_MOCK_AUTH` 無効）では未設定・非 UTF-8・不正 hex（空・空白のみ・前後空白付きを含む）を固定文言で起動拒否（fail-closed、値・バイトはエコーしない）。判定は共有ヘルパ `production_audit_expect_root_error` が担い、DB 接続・マイグレーション・instance.lock・FK 検査より前に検証する。`doctor` は同じ判定を `audit_expect_root` カテゴリの固定文言警告へ反映する（値は非エコー、既定は警告のみで `--strict` のときだけ失敗）。`backup-rotate.rs` 自体は未設定時も内部整合性チェックのみで動作する従来契約を維持し、verify_audit_log / verify_audit_export の双方で root 値はエラー文言へエコーしない。監査ログ更新時は `verify_audit_log` の計算 root を `<prefix>-<stamp>.audit-root`（0600）へ世代保存し、成果物と同じ stamp 名で公開する（暗号化時も同じ世代名、root 値は stdout/stderr/ALERT 非エコー）。次回期待値への昇格は運用者明示承認の手作業で自動上書きしない。リストア時は復元対象世代に紐付いた root を `--expect-root` に渡す。 |
+| `BACKUP_ENV_FILE` | 任意 | `/etc/openillustration/backup.env` | cron 版は `backup-cron-wrapper.rs` がこのパスを読む。systemd 版はこの変数を使わず、`EnvironmentFile=` の固定パス（同パス）から読む。権限600・所有者固定、秘密情報は配布物へ含めない。 |
 | `APP_UNIT` | 任意（systemd 窓 unit） | `openillustration.service` | `deploy/openillustration-backup-window.service` が停止/起動するアプリ unit 名。`deploy/openillustration.service` を同梱しているため、導入環境の実 unit 名と一致することを確認する。バックアップ失敗時も `ExecStopPost` が起動を保証する。 |
 | `BACKUP_DIR` | 任意 | リポジトリルートの `backups/` | バックアップ出力先。deploy 設定例では `/var/backups/openillustration`。事前に存在させ、権限を適切に設定する。 |
 | `BIN_DIR` | 任意 | リポジトリルートの `target/debug` | `backup_db` / `verify_backup` / `verify_audit_log` のあるディレクトリ。無ければ `cargo run` へフォールバック（開発用）。本番はビルド済みパスを指定。 |
@@ -757,7 +757,7 @@ apt 導入ステップでインストールされる）。本リポジトリに�
 
 ## 9. CI 前提条件の黙スキップ禁止
 
-- `scripts/test-backup-rotate.sh` のケース8（実 gpg による暗号化→復号→バイト一致）は、
+- `scripts/test-backup-rotate.rs` のケース8（実 gpg による暗号化→復号→バイト一致）は、
   gpg 不在・使い捨て鍵生成失敗・fingerprint 取得失敗時にローカルでは
   `SKIP case 8: <理由>`（PASS とは別の専用出力）を出す。CI（`CI` 設定時）では
   同じ条件を `FAIL case 8: required precondition missing in CI (<理由>)` として失敗させ、

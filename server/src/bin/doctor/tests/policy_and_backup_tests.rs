@@ -222,7 +222,7 @@ fn production_backup_misconfiguration_warns_without_disclosing_values() {
     }
 
     // OFFSITE_COPY_CMD に実行不可パスを設定した場合も、ALERT_CMD と同じ
-    // is_executable_file 判定で固定文言警告する（backup-rotate.sh の fail-closed と同契約）。
+    // is_executable_file 判定で固定文言警告する（backup-rotate.rs の fail-closed と同契約）。
     const NON_EXEC: &str = "/no/such/offsitecopy-for-doctor-test";
     let offsite_results = check_all_with(lookup_from(&[
         ("OFFSITE_COPY_CMD", NON_EXEC),
@@ -242,7 +242,7 @@ fn production_backup_misconfiguration_warns_without_disclosing_values() {
 
 #[test]
 fn production_backup_whitespace_only_values_warn_without_disclosing_values() {
-    // backup-rotate.sh は `[[ -n "$var" ]]` / `-x "$alert_cmd"` で生値を判定するため、
+    // backup-rotate.rs は `[[ -n "$var" ]]` / `-x "$alert_cmd"` で生値を判定するため、
     // 空白のみの値も「設定あり」として扱われ、実行不可なら警告になる（trim しない）。
     // 旧 trim 判定では警告されなかったケースの回帰防止。値はエコーしない。
     const WHITESPACE: &str = "   ";
