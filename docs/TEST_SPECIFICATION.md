@@ -31,17 +31,17 @@ JPKI、JPYC、第三者検証可能な監査は、実装前だからといって
   R2-URL の回帰は既存 E2E 内へ統合し（下記の EXPORT-11 / REPORTS-ERR / 監査注記も既存テスト内へ統合）、新規 `test()` は追加していない（69件を維持）。
   低優先(1)〜(7)の E2E 側反映でも（EXPORT-11 / REPORTS-ERR / 監査注記の追加分は既存テスト内へ統合済み） `test()` 定義は増えていない（69件を維持）。
   `upload.spec.ts` / `export.spec.ts` の件数文言は2件のみ更新し、GENERATED_AT 期待値と
-   固定文言（禁止リスト）は据え置いた。
-   EXPORT-11 の解析失敗フェーズは `export.spec.ts` の既存1件目（ダウンロード成功シナリオ）内へ、
-   REPORTS-ERR の解析失敗フェーズは `moderation.spec.ts` の REPORTS-ERR-01 内へ、
-   監査注記のアサーション更新は `integrity.spec.ts` の既存 test 内へ追加した
-   （いずれも既存テスト内へ統合、新規 `test()` なし、E2E69件を維持）。
-   `moderation.spec.ts` は REPORT-ERR-01 内へ
+  固定文言（禁止リスト）は据え置いた。
+  EXPORT-11 の解析失敗フェーズは `export.spec.ts` の既存1件目（ダウンロード成功シナリオ）内へ、
+  REPORTS-ERR の解析失敗フェーズは `moderation.spec.ts` の REPORTS-ERR-01 内へ、
+  監査注記のアサーション更新は `integrity.spec.ts` の既存 test 内へ追加した
+  （いずれも既存テスト内へ統合、新規 `test()` なし、E2E69件を維持）。
+  `moderation.spec.ts` は REPORT-ERR-01 内へ
   空 CID / 空 reason の検証フェーズを、`search.spec.ts` は既存1件内へ `q='Ghost'` の
   0件表示とクリア復帰フェーズを、`integrity.spec.ts` は既存2件内へ
   aria-label フォールバックと要約注記のアサーションを追加した（新規 `test()` なし）。
-   byte 契約（CONTENT-06 / MOD-08）の境界回帰もクライアント側の既存 `#[cfg(test)]`
-   モジュール内へ単体テストとして統合し、E2E の `test()` は追加していない（69件を維持）。
+  byte 契約（CONTENT-06 / MOD-08）の境界回帰もクライアント側の既存 `#[cfg(test)]`
+  モジュール内へ単体テストとして統合し、E2E の `test()` は追加していない（69件を維持）。
   新規に参照する testid は `clear-search-filters`（条件付き空状態のクリアボタン）と
   `report-validation-error`（通報入力検証の `role="alert"`）、`upload-failed` /
   `report-failed`（失敗専用の `role="alert"`）で、既存の `dashboard-error` /
@@ -82,13 +82,13 @@ JPKI、JPYC、第三者検証可能な監査は、実装前だからといって
   AGE_POLICY_CONFIGURED3件＋バックアップ/TZ診断3件＋バックアップ生値判定1件＋LOG_FORMAT診断1件） / verify_audit_export 21件 / verify_backup 21件）も
   全て `server/src/bin/` 配下のサーバー側 bin テストであり、E2E 定義数は当時59件のまま（現在69件）。
   直近の SSRF 2件 / XFF 11件 / doctor 追加4件もサーバー側テストであり、E2E 定義数は当時59件のまま（現在69件）。
-   直近の年齢ゲート共通化（callback / refresh の設定必須403）・TZ 境界・`/me/export` の
-   読み取りトランザクションの5件も `server/src/tests.rs` のサーバー側テストであり、
-   E2E 定義数は当時59件のまま変更なし（現在69件）。
-   直近の監査理由マスク1件・投票署名 v2 の4件・一覧の `price` NULL 1件は
-   `server/src/tests.rs` のサーバー側テスト、エクスポート解析失敗1件は
-   `client/src/lib.rs` のクライアント側単体テストである。いずれも E2E 定義を増やさず、
-   E2E 定義数は当時59件のまま変更しない（現在69件）。
+  直近の年齢ゲート共通化（callback / refresh の設定必須403）・TZ 境界・`/me/export` の
+  読み取りトランザクションの5件も `server/src/tests.rs` のサーバー側テストであり、
+  E2E 定義数は当時59件のまま変更なし（現在69件）。
+  直近の監査理由マスク1件・投票署名 v2 の4件・一覧の `price` NULL 1件は
+  `server/src/tests.rs` のサーバー側テスト、エクスポート解析失敗1件は
+  `client/src/lib.rs` のクライアント側単体テストである。いずれも E2E 定義を増やさず、
+  E2E 定義数は当時59件のまま変更しない（現在69件）。
 
 ### export ファイル名の世代契約（R2-P2-DOCS）
 
@@ -114,7 +114,7 @@ JPKI、JPYC、第三者検証可能な監査は、実装前だからといって
 | 領域 | 現行カバレッジ | 制約 |
 | --- | --- | --- |
 | セキュリティヘッダ | 全レスポンスへ `X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Content-Security-Policy: default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'` を付与（通常 200、IP ゲートの 403、レート制限の 429、内部エラーの 500、本文なしの 204、CORS プリフライトの OPTIONS 成功レスポンスを含む）。CorsLayer の短絡を避けるため最外側にも `security_headers` を置く | 単体テストと実サーバーで確認済み。CSP は API レスポンスのみへ付与し、HTML 配信は配信側担当 |
-| 認証 | モックverify（nonce 必須・単回消費・再利用400）、無効トークン系、verify必須フィールド（birth_date/country_code）欠落と不正birth_dateの400拒否、OIDCはstate再利用/未知state、nonce不一致、JWKS未登録鍵での署名、kid欠落、at_hash不一致を401で拒否、OIDC未構成時のstart/callback/back-channel logoutは501、年齢判定（`common` のポリシー/計算ユニットテスト、`server` の検証・`GET /policy/age` 公開応答・明示設定必須/信頼属性必須フェイルクローズ・OIDC callback/refresh の設定必須403・`TZ` ローカル日付の境界、独立参照計算による proptest と境界月日の明示的サンプリング）、JWT秘密鍵長検査のユニットテスト、RS256 の `kid` 付与・一致検証・未知 `kid` 拒否・`kid` 無し旧トークン互換・旧公開鍵によるローテーション検証・重複 kid 拒否、refresh Cookie の Path=/auth（ログアウト時のファミリ失効到達）を検証。JPKI は証明書の base64 デコード・X.509 パース・有効期限・自己署名（DN 一致 + 暗号学的検証）・公開鍵ポリシーのエラーパス10件を Unauthorized の固定メッセージまで検証。開発用モック経路の `/auth/verify` では所有証明（PoP・opt-in）をハンドラ経由4件で検証（正常署名200・改ざん nonce/別鍵署名401・省略時200）。ログアウトは `refresh_token` 削除 Cookie（空値・`Path=/auth`・`HttpOnly`・`SameSite=Strict`・`Max-Age=0`・`OIDC_COOKIE_SECURE` 追随の `Secure`、提示トークンはエコーせず本文 `true` を維持）を検証。クライアントは `/auth/login` が 501 のとき固定文言 `本番認証は未実装です。` を出して `/auth/verify` を送らず早期 return し、`/auth/verify` が 501 のときも同文言へ変換する（403 / 500 等は既存 `認証に失敗しました (HTTP <status>).` を維持し、サーバー本文は非表示）。ビルド時に `OIL_MOCK_AUTH=0` を指定するとログイン画面のモック認証注記を非表示にする。リフレッシュは BAN チェックと claims/JWT 事前計算を `BEGIN` 前に済ませ、消費 UPDATE（変更0件なら rollback 後に別tx でファミリ失効）と新トークン INSERT（`issue_refresh_token_in_tx`）を単一 tx で原子的に実行し、`test_refresh_rotates_token_and_issues_new_session` が旧 `used_at` 非NULL・新 `used_at` NULL を検証する。`OIDC_MAX_AUTH_AGE_SECS` は上限 `MAX_AUTH_AGE_MAX_SECS = 2_592_000`（30日）超過を固定文言ハードエラーで起動拒否（fail-closed・値非エコー）し、`u64::MAX` は拒否される境界テストで確認する | 実JPKI/OID4VPの信頼検証、検証済み年齢属性入力、HSM 鍵管理は未テスト・未実装。現行年齢判定は申告値前提 |
+| 認証 | モックverify（nonce 必須・単回消費・再利用400）、無効トークン系、verify必須フィールド（birth_date/country_code）欠落と不正birth_dateの400拒否、OIDCはstate再利用/未知state、nonce不一致、JWKS未登録鍵での署名、kid欠落、at_hash不一致を401で拒否、OIDC未構成時のstart/callback/back-channel logoutは501、年齢判定（`common` のポリシー/計算ユニットテスト、`server` の検証・`GET /policy/age` 公開応答・明示設定必須/信頼属性必須フェイルクローズ・OIDC callback/refresh の設定必須403・`TZ` ローカル日付の境界、独立参照計算による proptest と境界月日の明示的サンプリング）、JWT秘密鍵長検査のユニットテスト、RS256 の `kid` 付与・一致検証・未知 `kid` 拒否・`kid` 無し旧トークン互換・旧公開鍵によるローテーション検証・重複 kid 拒否、refresh Cookie の Path=/auth（ログアウト時のファミリ失効到達）を検証。JPKI は証明書の base64 デコード・X.509 パース・有効期限・自己署名（DN 一致 + 暗号学的検証）・公開鍵ポリシーのエラーパス10件を Unauthorized の固定メッセージまで検証。開発用モック経路の `/auth/verify` では所有証明（PoP・opt-in）をハンドラ経由4件で検証（正常署名200・改ざん nonce/別鍵署名401・省略時200）。ログアウトは `refresh_token` 削除 Cookie（空値・`Path=/auth`・`HttpOnly`・`SameSite=Strict`・`Max-Age=0`・`OIDC_COOKIE_SECURE` 追随の `Secure`、提示トークンはエコーせず本文 `true` を維持）を検証。クライアントは `/auth/login` が 501 のとき固定文言 `本番認証は未実装です。` を出して `/auth/verify` を送らず早期 return し、`/auth/verify` が 501 のときも同文言へ変換する（403 / 500 等は既存 `認証に失敗しました (HTTP <status>).` を維持し、サーバー本文は非表示）。ビルド時変数 `OIL_MOCK_AUTH` は fail-closed（未設定・不正値は無効、`"1"`/`"true"` 明示時のみ開発用モック認証注記を表示）。リフレッシュは BAN チェックと claims/JWT 事前計算を `BEGIN` 前に済ませ、消費 UPDATE（変更0件なら rollback 後に別tx でファミリ失効）と新トークン INSERT（`issue_refresh_token_in_tx`）を単一 tx で原子的に実行し、`test_refresh_rotates_token_and_issues_new_session` が旧 `used_at` 非NULL・新 `used_at` NULL を検証する。`OIDC_MAX_AUTH_AGE_SECS` は上限 `MAX_AUTH_AGE_MAX_SECS = 2_592_000`（30日）超過を固定文言ハードエラーで起動拒否（fail-closed・値非エコー）し、`u64::MAX` は拒否される境界テストで確認する | 実JPKI/OID4VPの信頼検証、検証済み年齢属性入力、HSM 鍵管理は未テスト・未実装。現行年齢判定は申告値前提 |
 | ネットワーク | IPv4拒否・IPv6許可・IPv4-mapped正規化・XFF偽装回帰・fail-closedのミドルウェアテスト、XFF追記型（末尾ピア除去で最左クライアント採用）/上書き型（末尾採用）、複数値・不正エントリのfail-closed、IPv4-compatible IPv6（`::a.b.c.d`）拒否と `::` / `::1` 維持、SSRFリダイレクト無効化（3xxは追従せずフェイルオーバー）、CORSオリジン解析テスト、`MAX_CONCURRENT_REQUESTS` の境界値（既定16、有効範囲 1..=256、範囲外は既定へフォールバック）と同時実行上限 1 の実リクエスト（2件目は429、permit 返却後は200）を検証 | 実プロキシ、多段構成、WAFは未検証 |
 | エラー公開 | 500系詳細の既定非公開と公開の切り替えを、`internal_error_body` への注入値と `AppState.expose_internal_errors` 由来の task-local 注入で検証。`EXPOSE_INTERNAL_ERRORS` は起動時に一度だけ解釈して `AppState` へ保持し、リクエストでは注入値だけを参照するため、テストは `unsafe` な `set_var` / `ENV_LOCK` を使わず並列実行できる（既存の決済500テストも環境変数書き換えを削除） | 4xx系メッセージの公開範囲は未整理。オラクル: 代表4xx（400/404/429）の本文は `{"error": "<固定文言>"}` のみで、入力値・内部詳細・トークンをエコーしない（400: `Invalid CID` / `Invalid report reason`、404: `Resource not found`、429: `rate limit exceeded` / `too many concurrent requests`）。500系の既定非公開とは独立に仕様化する |
 | 可観測性 | `RUST_LOG` のフィルタ動作（未設定時INFO、不正値フォールバック）と WARN 出力の起動確認。`LOG_FORMAT=json` で全ログ行が JSON としてパースできることを実サーバーで確認。`LOG_FORMAT` は `common::env::read_env` で分類し、未設定 / `json` / `text`（大小文字不問）のみ受理、タイポ・非 UTF-8 は固定文言警告のうえテキスト形式へフォールバック（値・生バイト非エコー、doctor の `production` カテゴリが `--strict` で検出）。`/metrics` が Prometheus 形式でリクエスト数・4xx/5xx 数を公開し、404 後にエラーカウンタが進むことを単体テストと実サーバーで確認。新カウンタ `openillustration_neutralized_urls_total` の差分加算とペイロード非機微性を下記 MET-01 で検証。finalizer/purge の5カウンタも同じ MET-01 で HELP/TYPE 形式と進捗を検証。`observe_metrics` を `Router` 最外側へ移し、429 / IPv4 403 / 413 / CORS プリフライト OPTIONS 204 の4ケースを差分で計上する下記 MET-02 の4件を追加。E2E の protocol-relative / 再送抑制は下記 NEUT-URL-02 / NEUT-URL-03 として別 ID で仕様化し、サーバー側 MET-02 と衝突させない | ログ集約基盤・アラート通知先の選定は未実施 |
@@ -167,7 +167,6 @@ R2-REFRESH-SEC では、上記の回復経路へ次の4契約を追加した（�
 - **epoch ガードの回帰**: `refresh_slot_epoch_mismatch_discards_stale_token` が
   claim → bump_refresh_epoch → complete(Token("stale")) の順で Failed を返し、
   REFRESHED_JWT へ書き戻されないことを検証する。
-
 - **失敗時のクリア**: `join_refresh` は `RefreshOutcome::Failed` のとき
   `clear_refreshed_jwt()` を呼ぶ。失効済み JWT を後続の試行へ渡さず、元の 401
   レスポンスをそのまま呼び出し側へ返す契約と 401 固定文言ビューは維持する。
@@ -200,9 +199,9 @@ auth 3件・export 3件・全体69件を維持する。
   リリース wasm のコンソールへ出さない方針であり、詳細設計のメトリクス方針（機微データ非送出）と整合する。
   あわせてサーバー側の旧プロジェクト名（コメント・起動ログ）を `openIllustration` へ統一し、
   意味の無いマーカーを削除する。いずれもテスト件数（E2E69件ほか）は不変である。
-   `warn_history_update_once` は履歴警告オラクル（economy.spec.ts）維持のため
-   リリース wasm でも固定文言 `HISTORY_UPDATE_WARNING` を1回だけ出力する
-   （`EXPORT_RESULT` の dev-console ゲートとは方針が異なる）。
+  `warn_history_update_once` は履歴警告オラクル（economy.spec.ts）維持のため
+  リリース wasm でも固定文言 `HISTORY_UPDATE_WARNING` を1回だけ出力する
+  （`EXPORT_RESULT` の dev-console ゲートとは方針が異なる）。
 - **エラー文言の言語宣言**: 既存固定文言（`CONTENT_INDEX_*` / `Report failed.` /
   `認証に失敗しました (HTTP 500).` / `Network error updating favorite.` 等）は変更せず、
   英語文言を出す `role=alert` / `role=status` 要素へ `lang="en"` を、
@@ -225,7 +224,7 @@ auth 3件・export 3件・全体69件を維持する。
 
 | ID | ケース | 期待結果 | 状態 |
 | --- | --- | --- | --- |
-| AUTH-01 | `ALLOW_MOCK_AUTH` 未設定、`JWT_REQUIRE_KID` 有効 | モック認証とゼロ署名、`kid` 無しトークンを拒否 | 実装済み。`mock_token` とゼロ署名を拒否する回帰テストあり。`JWT_REQUIRE_KID=1` で kid 無し拒否・kid 付き受理、HS256 併用は起動拒否を実プロセスで確認。クライアント側は `OIL_MOCK_AUTH=0` ビルドでモック注記（`data-testid="mock-auth-notice"`）を出さず、`/auth/login` の501では固定文言 `本番認証は未実装です。` を出して `/auth/verify` を送らない（`auth.spec.ts` の既存 LOG OUT テスト内で検証、E2E 定義数69件不変） |
+| AUTH-01 | `ALLOW_MOCK_AUTH` 未設定、`JWT_REQUIRE_KID` 有効 | モック認証とゼロ署名、`kid` 無しトークンを拒否 | 実装済み。`mock_token` とゼロ署名を拒否する回帰テストあり。`JWT_REQUIRE_KID=1` で kid 無し拒否・kid 付き受理、HS256 併用は起動拒否を実プロセスで確認。クライアント側は `OIL_MOCK_AUTH` を fail-closed（未設定・`0`・不正値でモック注記 `data-testid="mock-auth-notice"` 非表示、`"1"`/`"true"` 明示時のみ表示）とし、`/auth/login` の501では固定文言 `本番認証は未実装です。` を出して `/auth/verify` を送らない（`auth.spec.ts` の既存 LOG OUT テスト内で検証、E2E 定義数69件不変） |
 | AUTH-02 | 不正・期限切れJWT、`exp` 欠落トークン | 認証済みAPIが401を返す | 期限切れ（`exp` が過去）と `exp` 欠落トークンを手組みで署名し、保護 API が 401 を返す回帰テストを追加 |
 | NET-01 | IPv4アクセスと開発ループバック例外 | 設定に応じて拒否/許可 | 一部実装済み |
 | NET-02 | 信頼されないX-Forwarded-For | クライアント入力で接続元判定を迂回できない | 実装済み（IPv4-mapped 正規化、`TRUSTED_PROXY_CIDRS` 未設定時はピアアドレスのみで判定、信頼済みで解決不能時は403。回帰テストあり）。実プロキシ環境・多段構成の試験は要。`TRUSTED_PROXY_CIDRS` の読取は `common::env::read_env` に一本化し、非 UTF-8 は固定文言警告のうえ空範囲（fail-closed）。警告はキー名と理由のみで入力値をエコーしない。`run()` の起動ログも同じ分類結果を使用する |
@@ -325,7 +324,7 @@ auth 3件・export 3件・全体69件を維持する。
 | CONTENT-10 | 一覧の `price` NULL | `status = 'Approved'` の行の `price` が NULL でも500にならず、購入不可を表す0として返る | 実装済み（`test_list_contents_null_price_is_returned_as_zero`）。`SELECT` 句は `COALESCE(price, 0) AS price`。下記同節を参照 |
 | EXPORT-11 | エクスポート解析失敗の表示 | `DataExport` として読めないレスポンスでは「0 件」成功にせず、`data-testid="export-error"` に固定文言 `エクスポート結果の解析に失敗しました。` を表示し、`export-status` は空のまま | 実装済み。クライアント側単体テスト `export_parse_failure_uses_fixed_phrase_without_success_status`（`client/src/lib.rs`）。正常系は件数入りの成功文言を維持。EXPORT-07 のダウンロード開始失敗（`anchor.click()` の例外、`ダウンロードの開始に失敗しました。`）は別事象であり、本ゲートはレスポンス解析失敗のみを扱う。E2E は `export.spec.ts` の既存1件目（ダウンロード成功シナリオ）内へ `version` が文字列の不正 JSON を返すフェーズを追加し、`export-error` の固定文言と `export-status` が空であることを検証（新規 `test()` なし、export3件・全体69件を維持）。下記同節を参照 |
 | BUILD-01 | cargo-deny の4ゲート（licenses / advisories / bans / sources） | 既知の重複は exact version skip でのみ許容し、新規重複・未知取得元はビルドを失敗させる | 実装済み。`deny.toml` は `multiple-versions = "deny"` と skip の `version = "=x.y.z"` 固定（`version = "*"` は不使用）。`extra_gates` は licenses / advisories / bans sources の3コマンドで4ゲートを実行。`wildcards = "deny"` + `allow-wildcard-paths = true` でレジストリ依存の wildcard を拒否し、public crate（client / server）の path 依存のみ skip で例外許可 |
-| BUILD-02 | リリース wasm の API オリジン fail-closed | `OIL_API_BASE` に `http://` または `localhost` を含む値を指定するとビルド失敗。E2E / 開発ビルドは未設定既定値で従来どおり動作 | 実装済み。`client/src/lib.rs` の const アサーションは `dev-console` feature なしで有効。`OIL_MOCK_AUTH` と同じ `option_env!` パターンで未設定時は開発既定値を維持。E2E 定義数69件・check23・doctor54・migrations14・tests156 は不変 |
+| BUILD-02 | リリース wasm の API オリジン fail-closed | `OIL_API_BASE` に `http://` または `localhost` を含む値を指定するとビルド失敗。E2E / 開発ビルドは未設定既定値で従来どおり動作 | 実装済み。`client/src/lib.rs` の const アサーションは `dev-console` feature なしで有効。`option_env!` パターンで未設定時は開発既定値を維持。E2E 定義数69件・check23・doctor54・migrations14・tests156 は不変 |
 
 ### 性能・互換ゲートの評価状況（PERF-01 / COMPAT-01 / COMPAT-02）
 
@@ -543,7 +542,6 @@ doctor のテスト数は 53 のままだった（R2-ENV で 54 へ追随）。
 
 - `log_format_invalid_warns_without_disclosing_value`: `LOG_FORMAT` の不正値・非 UTF-8 が
   固定文言警告へ倒り、値・生バイトをエコーしないことを検証する。
-
 - `parse_args_from<I>(items) -> ParseOutcome`: 引数は `Vec<String>` で受け取り、先頭要素を
   プログラム名として読み飛ばす。`[]` は `Run { strict: false }`、`["--strict"]` は
   `Run { strict: true }`、`-h` / `--help` は `Help`、単一の不明引数は
@@ -1343,12 +1341,11 @@ CI では HTML レポート・trace をアップロードしない（追加ゲ�
    配列の完全一致で確認する。お気に入りの POST / DELETE もメソッドとパス
    （`/content/{cid}/favorite`）の完全一致で検証し、過剰な再フェッチや想定外の
    クエリ混入を検出する。
-
 5. 失敗 → 再トグルで旧エラーが消える（`re-toggle after a failure clears the stale favorite-error`）:
    1回目の POST を HTTP 500 で失敗させ、`favorite-error`（`role="alert"`）に
    `Failed to update favorite (HTTP 500).` が表示され、トグルが再活性化して
    `aria-pressed="false"` のままであることを確認する。2回目のトグルを開始すると、
-    レスポンスを保留している間でも `favorite-error` は `toHaveCount(0)` で消える。
+   レスポンスを保留している間でも `favorite-error` は `toHaveCount(0)` で消える。
    このとき POST は `/content/{cid}/favorite` へちょうど2回、`/content` の再取得は
    失敗トグルでは行われず1回のままである。2回目のレスポンス後に `aria-pressed="true"` へ進む。
 6. 401 の固定文言（`401 shows re-login guidance in favorite-error`）: POST が401を返すと、
@@ -1420,14 +1417,12 @@ CI では HTML レポート・trace をアップロードしない（追加ゲ�
    注入したセンチネル `RAW_SERDE_ERROR_SENTINEL_DO_NOT_SHOW` はページ全体で非表示で、
    serde の生エラー（フィールド名・型情報・解析位置）も出ないことを確認する。
    文言は `client/src/lib.rs` の `stats_error_message(StatsFailure::Parse)` の確定値を使う。
-
 7. **未認証401（実サーバー）**: `page.request.get(`${apiBase}/mod/stats/public`)`
    で認証ヘッダなしのリクエストを送り、ステータス 401 を同じ test() 内で確認する。
    `page.request`（APIRequestContext）は `page.route` の対象外のため実サーバーへ届き、
    client の baseURL ではなく `E2E_API_BASE` / `E2E_SERVER_PORT` から解決した
    絶対 URL を使う（real-api.spec.ts と同契約、未設定時はポート 3000）。
    未認証拒否（`AuthClaims` 必須）を E2E でも担保する。
-
 8. 公開集計の解析失敗（既存1件目の追加フェーズ）: `**/mod/stats/public` を200のまま
    `totals` が文字列の不正 JSONへ差し替え、BROWSE → MODERATION で再マウントする。
    `data-testid="public-mod-stats-error"`（`role="alert"`）に固定文言
@@ -1583,7 +1578,6 @@ MODERATION 画面を開いた直後の初回フェッチを差し替える。
 4. `AUDIT-500: /content/{cid}/audit が HTTP 500 のとき監査パネルに role=alert が出ること`:
    監査エンドポイントを500に差し替え、監査パネルの `data-testid="audit-error"` の
    `role="alert"` に `監査ログの取得に失敗しました (HTTP 500).` が表示される。
-
 5. `CONTENT-ERR-404: /content/{cid} が HTTP 404 のとき取得失敗文言を出し改ざん検知と誤表示しないこと`:
    `/content/{cid}` を404で応答させ、本文へセンチネル `SERVER_DETAIL_MUST_NOT_BE_SHOWN` を含める。
    `data-testid="content-load-error"` が `role="alert"` 付きで `Content Load Failed` になり、
@@ -1687,13 +1681,11 @@ body に進捗文言が残らないことを検証する。失敗告知は `repo
    （`role="alert"`）に固定文言 `アップロードの準備に失敗しました。` が表示されることを
    確認する。既存の `data-testid="upload-status"`（`role="status"` / `aria-live="polite"`）の
    検証は維持し、送信ボタンが再活性化して `Processing...` のまま残らないことを確認する。
-
 5. `R2: file-upload label is keyboard operable and price input has bounds`:
    `label[for="file-upload"]` が表示され、`tabindex="0"` を持つことを確認する。
    ラベルへフォーカスして Enter を押すと `filechooser` イベントが発火する。
    価格入力 `#upload-price` は `min="0"` と `max="1000000"` の属性を持ち、
    0〜1000000 の範囲が入力可能であることを検証する（0 は購入不可を表す）。
-
 6. `R2 (price boundary): 送信前ゲートで範囲外を拒否し、0/1000000 を丸めずに送信する`:
    `#upload-price` へ -1 / 1000001 / 0 / 1000000 の順に入力して送信する。
    -1 と 1000001 はクライアントの送信前ゲート（`sign_and_upload` の
@@ -2000,14 +1992,13 @@ Runbookの手動確認手順を継続して併用する。同じトークン契�
 | `illustration_aria_label_uses_cid_prefix_when_title_blank` | 無題時に CID 接頭辞を aria ラベルへ使用 |
 | `client_metrics_enabled_disabled_by_zero_or_false` | "0"/"false"（大小文字無視）でクライアントメトリクスを無効化 |
 | `client_metrics_gate_controls_payload` | ゲートがペイロード送信を制御 |
-| `mock_auth_enabled_disabled_by_zero_or_false` | "0"/"false"（大小文字無視）でモック認証を無効化（未設定は有効） |
+| `mock_auth_enabled_is_fail_closed` | "1"/"true"（大小文字無視）明示時のみ有効、未設定・不正値は無効（fail-closed） |
 
 ## CI 前提条件の検証契約（数値不変）
 
 - `doctor --strict` ゲートは `scripts/doctor-ci-env.rs` の出力を `eval` して本番相当のダミー値
   （OIDC 必須7変数・`AUDIT_EXPECT_ROOT`・`BACKUP_GPG_RECIPIENT`・`TZ` 等）を注入する。
   ダミー値は秘密情報を含まず、後続のモック E2E へ漏れないようサブシェルで隔離する。
-
 - バックアップローテーションのケース8（実 gpg の暗号化→復号→バイト一致）は、
   gpg 不在・鍵生成失敗・fingerprint 取得失敗をローカルでは `SKIP case 8: <理由>`
   （PASS と区別する専用出力）として扱う。CI（`CI` 設定時）では同じ条件を
@@ -2058,15 +2049,12 @@ Runbookの手動確認手順を継続して併用する。同じトークン契�
   未知値を黙って chromium へフォールバックせず、`unknown E2E project` で失敗する
   （`ci-e2e.sh` の `select_e2e_projects` と同じ契約）。未指定時はローカル chromium のみ、
   CI 時は 3 プロジェクトを登録する。
-
 - **日時表示のタイムゾーン明示**: `format_local_datetime` は `timeZone: "UTC"` 固定を維持し、
   整形済み文字列へ `" (協定世界時)"` を付与する（ISO 文字列の "T" を残さない既存契約も維持し、ja-JP 利用者が JST と誤認しないように）。
   パース失敗時は元の ISO 文字列をそのまま返す既存契約は維持する。
-
 - SPA ビュー切替時のタブタイトル同期: `document.set_title` が `{label} — OpenIllustration` を設定し、
   search.spec.ts の既存ケース内で UPLOAD 遷移後の `toHaveTitle('UPLOAD — OpenIllustration')` を検証する
   （新規 test() なし・E2E69件維持）。
-
 - **投票一覧の取得失敗と投票ボタン**: `/mod/reports` が失敗（`reports_error` 非空）の間は
   `APPROVE (RESTORE)` / `REJECT (VOTE)` を disabled にし、同期ガードでも受け付けない。
   `moderation.spec.ts` の REPORTS-ERR-01 内へ「成功 → 500 切替 → 再マウント」フェーズを

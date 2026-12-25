@@ -65,6 +65,7 @@ cd client && npm ci && npm run build-css && cd ..   # Tailwind CSS（input.css �
 
 本番ビルドでは API オリジンを明示してください（`OIL_API_BASE` 未設定時は開発既定
 `http://localhost:3000` が埋め込まれ、HTTPS 配信下では mixed content になります）。
+`OIL_MOCK_AUTH` は fail-closed で未設定時は無効ですが、意図を明示して
 `OIL_API_BASE=https://<本番オリジン> OIL_MOCK_AUTH=0 trunk build --release` のように指定し、
 `cargo run -p server --bin doctor -- --strict` を合わせて実行してください。
 `--features dev-console` は付けないでください。dev-console は内部 URL・リクエストデータ・
@@ -103,7 +104,8 @@ cargo run -p server
 
 ```bash
 cd client
-trunk serve   # http://127.0.0.1:8080
+# 開発用モック認証注記を表示したい場合は OIL_MOCK_AUTH=1 を明示する（未設定時は fail-closed で非表示）
+OIL_MOCK_AUTH=1 trunk serve   # http://127.0.0.1:8080
 ```
 
 この構成は開発用です。`ALLOW_MOCK_AUTH=1` は本番環境で設定しないでください。

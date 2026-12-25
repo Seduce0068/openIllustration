@@ -369,7 +369,7 @@ status: current
 - [中] [一部対応] ローカルDBの `content_audit_log` ハッシュ連鎖は
   `cargo run -p server --bin verify_audit_log` に `--database-url` / `--database-token` /
   `--cid` / `--expect-root` の各オプションを付けて実行する。
-   で読み取り専用に検証可能（`common::AuditLogEntry::calculate_hash` と同一計算）。`log_id` 連続性チェックと Merkle root を追加し、外部保存 root
+  で読み取り専用に検証可能（`common::AuditLogEntry::calculate_hash` と同一計算）。`log_id` 連続性チェックと Merkle root を追加し、外部保存 root
   との照合で欠落・末尾切り詰めを検出できる（実測確認済み）。新規エントリは長さプレフィックス付き v2 正規化ハッシュを生成し、v1 も投稿時に互換検証する。これは計算整合性の確認であり、
   第三者検証可能な監査方式の代替ではない（AUDIT-01/DEC-04 は未充足）。
 - [対応済み] 署名付き監査スナップショットのバージョン検証: `AUDIT_SNAPSHOT_VERSION=3` を定数化し、署名・検証の両方で不一致を fail-closed 拒否。CLI で未知バージョン 999
@@ -594,7 +594,6 @@ status: current
   に生成時刻とエントリ数を記録（[DEPENDENCY_LICENSES.md](DEPENDENCY_LICENSES.md)）。
 - [対応済み] ライセンス監査ドキュメントの数字を定義別に整理（2026-11-18 再計算）: 実行時和集合 457 / `cargo deny list` 全行 822 / 取得ライセンス本文 467。旧スナップショットは明示して現在値と混同しないようにした（
   [DEPENDENCY_LICENSES.md](DEPENDENCY_LICENSES.md)）。
-
 - [対応済み] 旧 `sha256` 便宜 crate を削除し `sha2` + `hex` の `sha256_hex` へ統一。
 - [低・要判断] **`sha3` 0.12 の破壊的更新は保留**: 破壊的変更のため現行版を維持する。
   再評価は四半期ごとの依存・勧告レビュー時（次回の依存更新サイクル）に行い、
@@ -647,7 +646,6 @@ status: current
   cargo deny 未 ignore 勧告3件、shfmt、cron 散文コメント、Chrome 上限、ブラウザ OS 依存、
   firefox のフォーカス wrap 依存テスト）を順次是正し、run 46132362920（commit `f2952f8`、
   2026-11-28、15m44s）で全ステップ success を確認。請求/上限による開始抑止は解消済み。
-
 - [対応済み] 固定版 trunk のローカルキャッシュ: `.e2e-cache/`（Git 管理外）へ checksum 検証済みバイナリを保存し、再ダウンロードを回避。GitHub の一時 SSL 障害で E2E
   が止まった問題への対策。キャッシュ利用で E2E 9件成功。
 - [対応済み] E2E 失敗時アーカイブ: `ci-e2e.sh` が `e2e/test-results`（trace/スクリーンショット/error-context）と `e2e/playwright-report`
