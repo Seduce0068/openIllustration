@@ -406,7 +406,7 @@ async fn test_server_drain_timeout_applies_only_after_shutdown_signal() {
         tokio::time::sleep(Duration::from_millis(100)).await;
         Ok::<(), std::io::Error>(())
     };
-    let mut pinned = Box::pin(server);
+    let mut pinned = std::pin::pin!(server);
     let start = std::time::Instant::now();
     let result = tokio::time::timeout(
         Duration::from_millis(200),
@@ -424,7 +424,7 @@ async fn test_server_drain_timeout_applies_only_after_shutdown_signal() {
     let (tx2, rx2) = tokio::sync::watch::channel(());
     tx2.send(()).unwrap();
     let hanging = async { std::future::pending::<Result<(), std::io::Error>>().await };
-    let mut pinned2 = Box::pin(hanging);
+    let mut pinned2 = std::pin::pin!(hanging);
     let result = crate::await_server_with_drain_timeout(pinned2.as_mut(), rx2, short_timeout).await;
     assert!(result.is_err(), "signal received => drain timeout applies");
     assert_eq!(result.unwrap_err(), "drain timed out");
