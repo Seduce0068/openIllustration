@@ -234,8 +234,8 @@ fn invalid_migration_filename(filename: &str) -> AppError {
 /// anything outside the documented format is rejected here (fail-closed).
 fn parse_migration_filename(filename: &str) -> Result<(u32, &str, &str), AppError> {
     let reject = || invalid_migration_filename(filename);
-    let stem = filename.strip_suffix(".sql").ok_or_else(&reject)?;
-    let (version_token, name) = stem.split_once('_').ok_or_else(&reject)?;
+    let stem = filename.strip_suffix(".sql").ok_or_else(reject)?;
+    let (version_token, name) = stem.split_once('_').ok_or_else(reject)?;
 
     if version_token.len() != 3
         || !version_token.bytes().all(|b| b.is_ascii_digit())

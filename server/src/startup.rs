@@ -740,7 +740,7 @@ pub async fn run() -> anyhow::Result<()> {
     });
 
     // シグナル前は無期限で待ち、シグナル receipt 後だけ drain_timeout を適用する。
-    let mut server = Box::pin(server.into_future());
+    let mut server = std::pin::pin!(server.into_future());
     await_server_with_drain_timeout(server.as_mut(), drain_watch, drain_timeout)
         .await
         .map_err(AppError::Internal)?;
