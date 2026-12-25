@@ -37,8 +37,9 @@ MAILTO=__SET_ME__
 # 55 3 * * * root [ -z "$(find /var/backups/openillustration -maxdepth 1 -name .last-success -mmin -120 -print -quit)" ] && /usr/local/bin/openillustration-alert "openIllustration backup stale: no successful generation within the expected window"
 # 既定 03:17。backup_db は生存 instance.lock を検出するとバックアップを拒否するため、
 # 停止→backup→起動のオーケストレーションが必須。この cron ジョブは openillustration
-# ユーザーで backup-cron-wrapper.rs のみを実行し、systemctl の stop/start は行わない
-# （sudoers / polkit で権限付与するリスクを避けるため）。
+# ユーザーで事前コンパイル済みの backup-cron-wrapper（scripts/backup-cron-wrapper.rs から
+# rustc --edition 2021 -O で生成）のみを実行し、systemctl の stop/start は行わない
+# （sudoers / polkit で権限付与するリスクを避け、cron の最小 PATH でも rust-script 依存を排除）。
 # オーケストレーションは root 側スケジューラで行う。推奨は systemd timer 版:
 #   deploy/openillustration-backup.timer + deploy/openillustration-backup-window.service
 # （root の systemd が停止→backup→起動を実行し、バックアップ失敗時も起動を保証）。
@@ -47,13 +48,15 @@ MAILTO=__SET_ME__
 # root crontab にも MAILTO=<実宛先> を明示すること（cron の MAILTO は crontab 単位で、
 # /etc/cron.d 側の指定は root ジョブへは適用されない）。
 # root crontab 形式（/etc/cron.d 検証対象外、ユーザ欄なし）
-# cron-d-example 17 3 * * * /usr/bin/flock -n /var/backups/openillustration/.backup.lock /usr/bin/timeout 1800 /bin/bash -c '/usr/bin/systemctl stop openillustration.service; rc=$?; if ((rc == 0)); then /usr/bin/runuser -u openillustration -- /opt/openIllustration/scripts/backup-cron-wrapper.rs || rc=$?; fi; /usr/bin/systemctl start openillustration.service || rc=$?; exit ${rc:-0}'
+# cron-d-example 17 3 * * * /usr/bin/flock -n /var/backups/openillustration/.backup.lock /usr/bin/timeout 1800 /bin/bash -c '/usr/bin/systemctl stop openillustration.service; rc=$?; if ((rc == 0)); then /usr/bin/runuser -u openillustration -- /opt/openIllustration/target/release/backup-cron-wrapper || rc=$?; fi; /usr/bin/systemctl start openillustration.service || rc=$?; exit ${rc:-0}'
 #   （DATABASE_URL / BACKUP_DIR 等は backup.env 側へ集約して渡す。wrapper の allowlist
 #     に DATABASE_URL / DATABASE_TOKEN が含まれるため env ファイル経由で伝播する。
 #     start は backup 成否にかかわらず実行する。）
 # /etc/cron.d 側の MAILTO は wrapper の失敗通知先。root ジョブには別途 MAILTO を
 # 明記すること。どちらも終了コードへ失敗を反映するため、設定すれば検知できる。
-# 【配置手順の必須ステップ】このファイル単体のジョブ行は backup-cron-wrapper.rs のみを
+# 【配置手順の必須ステップ】配置前に scripts/backup-cron-wrapper.rs と
+# scripts/backup-rotate.rs を /opt/openIllustration/target/release/ へ事前コンパイルする
+# （Runbook 参照）。このファイル単体のジョブ行は backup-cron-wrapper のみを
 # 実行するため、常時稼働環境では生存 instance.lock により backup_db が拒否される。
 # root 側スケジューラで stop→wrapper→start を併設するまで有効化しないこと。
 # 配置後はラッパーを手動で1回実行し、backup_ok: / backup_verification: OK の成功ログを
@@ -69,4 +72,4 @@ MAILTO=__SET_ME__
 # 既定は無効。上記「配置手順の必須ステップ」を完了してから下記行のコメントを外すこと。
 # 常時稼働環境では systemd timer 版（openillustration-backup-window.service）との
 # 二重有効化を避けるため、どちらか一方のみを有効にする。
-#17 3 * * * openillustration BACKUP_DIR=/var/backups/openillustration BIN_DIR=/opt/openIllustration/target/release RETENTION_DAYS=30 MIN_KEEP=3 /usr/bin/flock -n /var/backups/openillustration/.backup.lock /usr/bin/timeout 1800 /opt/openIllustration/scripts/backup-cron-wrapper.rs
+#17 3 * * * openillustration BACKUP_DIR=/var/backups/openillustration BIN_DIR=/opt/openIllustration/target/release RETENTION_DAYS=30 MIN_KEEP=3 /usr/bin/flock -n /var/backups/openillustration/.backup.lock /usr/bin/timeout 1800 /opt/openIllustration/target/release/backup-cron-wrapper

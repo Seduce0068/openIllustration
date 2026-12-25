@@ -151,8 +151,23 @@ cargo run -p server --bin backup_db -- \
 検証（テーブル数 / `_migrations`）に失敗した場合も出力を削除し、壊れた
 スナップショットや部分ファイルを残さない（元の失敗理由はそのまま伝わる）。
 
-定期実行には `scripts/backup-rotate.rs` を使う。取得→`verify_backup` 検証→
-`verify_audit_log` 検証→古い世代の削除を一行で行う。取得は停止済みサーバーを前提とし、
+定期実行には `scripts/backup-rotate.rs`（Rust 正本）を事前コンパイルした
+`/opt/openIllustration/target/release/backup-rotate` を使う。本番 systemd unit
+（`ProtectHome=true` / `ProtectSystem=strict` / `ReadWritePaths` 限定）および最小 `PATH` の
+cron 環境で `rust-script` / `rustc` / コンパイルキャッシュへ依存しないよう、配置前に
+`target/release/` へビルドしておく:
+
+```bash
+# Kubuntu / リポジトリルート（ビルド・配置前ゲート）
+cargo build --release -p server --bins
+rustc --edition 2021 -O -o target/release/backup-rotate scripts/backup-rotate.rs
+rustc --edition 2021 -O -o target/release/backup-cron-wrapper scripts/backup-cron-wrapper.rs
+# 配置先で実行可能であることを確認してから timer / cron を有効化する
+test -x /opt/openIllustration/target/release/backup-rotate
+test -x /opt/openIllustration/target/release/backup-cron-wrapper
+```
+
+取得→`verify_backup` 検証→`verify_audit_log` 検証→古い世代の削除を一行で行う。取得は停止済みサーバーを前提とし、
 systemd 版は下記「自動オーケストレーション」が停止と起動を担う（手動で直接呼ぶ場合は
 サーバーを停止してから実行する。稼働中は `backup_db` がロックを検出して拒否する）:
 
@@ -163,7 +178,7 @@ BIN_DIR=/opt/openIllustration/target/release \
 RETENTION_DAYS=30 MIN_KEEP=3 \
 AUDIT_EXPECT_ROOT=<別経路で保存した Merkle root（hex）> \
 DATABASE_URL=file:/var/lib/openillustration/local.db \
-  /opt/openIllustration/scripts/backup-rotate.rs
+  /opt/openIllustration/target/release/backup-rotate
 ```
 
 自動取得では、生成直後の平文 DB（mktemp の作業ディレクトリ）に対して
@@ -368,7 +383,9 @@ systemd 版ではタイマーが窓 unit を起動し、次の順で実行する
    `openillustration-backup-window.service` を起動する。ホスト停止中に逃した実行は補完しないため、
    必要なら手動バックアップで取得する。
 1. `ExecStartPre=+/usr/bin/systemctl stop ${APP_UNIT}` でアプリ unit を停止する。
-1. `ExecStart=/opt/openIllustration/scripts/backup-rotate.rs` で取得・検証・ローテーションを行う。
+1. `ExecStart=/opt/openIllustration/target/release/backup-rotate` で取得・検証・ローテーションを行う
+   （`scripts/backup-rotate.rs` の事前コンパイル済みバイナリ。`ProtectHome=true` / `ProtectSystem=strict`
+   下でも `rust-script` やキャッシュ領域を必要としない）。
 1. `ExecStopPost=+/usr/bin/systemctl start ${APP_UNIT}` でアプリ unit を起動する。
    `Type=oneshot` の `ExecStopPost` は `ExecStartPre` / `ExecStart` の成否にかかわらず
    実行されるため、バックアップ失敗時も起動が保証される。
@@ -461,13 +478,16 @@ cron 版は `backup-cron-wrapper.rs` のみを実行し、`systemctl` の stop/s
 
 ```bash
 echo "== cron 配置後の手動1回実行（root 側オーケストレーション併設後） =="
+# 事前コンパイル済みバイナリの存在確認（backup-cron-wrapper / backup-rotate）
+test -x /opt/openIllustration/target/release/backup-cron-wrapper
+test -x /opt/openIllustration/target/release/backup-rotate
 # cron ジョブ行と同じ環境変数でラッパーを手動実行する
 /usr/bin/runuser -u openillustration -- env \
   BACKUP_DIR=/var/backups/openillustration \
   BIN_DIR=/opt/openIllustration/target/release \
   RETENTION_DAYS=30 MIN_KEEP=3 \
   DATABASE_URL=file:/var/lib/openillustration/local.db \
-  /opt/openIllustration/scripts/backup-cron-wrapper.rs
+  /opt/openIllustration/target/release/backup-cron-wrapper
 # journald / メールで backup_ok: と backup_verification: OK の成功ログを確認してから有効化
 ```
 

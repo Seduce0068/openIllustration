@@ -35,7 +35,9 @@ Environment=MIN_KEEP=3
 # systemd 版は EnvironmentFile= で読み込む。両者で共通の KEY=VALUE 形式のみを使い、
 # コマンド置換・クォート展開・行継続などのシェル記法は記述しないこと。
 EnvironmentFile=-/etc/openillustration/backup.env
-ExecStart=/opt/openIllustration/scripts/backup-rotate.rs
+# ProtectHome=true / ProtectSystem=strict 下で rust-script / rustc / キャッシュへ依存しないよう、
+# scripts/backup-rotate.rs を事前コンパイルしたバイナリ（rustc --edition 2021 -O）を実行する。
+ExecStart=/opt/openIllustration/target/release/backup-rotate
 User=openillustration
 Group=openillustration
 # 生成するバックアップ/一時ファイルの既定権限を 0600 に制限する

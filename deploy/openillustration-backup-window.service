@@ -38,9 +38,11 @@ Environment=APP_UNIT=openillustration.service
 
 # '+' は User=/Group= を無視して root で実行する systemd の Exec 接頭辞。
 # systemctl によるアプリ unit の停止/起動に sudoers / polkit の権限付与を行わない。
-# backup-rotate.rs 自体は User= の openillustration で実行し、成果物所有者を維持する。
+# backup-rotate（scripts/backup-rotate.rs の事前コンパイルバイナリ）自体は
+# User= の openillustration で実行し、成果物所有者を維持する。
+# ProtectHome=true / ProtectSystem=strict 下で rust-script / rustc / キャッシュへ依存しない。
 ExecStartPre=+/usr/bin/systemctl stop ${APP_UNIT}
-ExecStart=/opt/openIllustration/scripts/backup-rotate.rs
+ExecStart=/opt/openIllustration/target/release/backup-rotate
 # oneshot の ExecStopPost は ExecStartPre / ExecStart の成否にかかわらず必ず実行される。
 # バックアップ失敗時もアプリ unit の起動を保証するため、起動は ExecStart ではなく
 # ここに置く。起動が失敗した場合は unit 結果が失敗となりアラート対象とする。

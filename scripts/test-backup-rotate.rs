@@ -372,7 +372,7 @@ fn run() -> Result<i32, String> {
   let _cleanup = Cleanup(work.clone());
   let script = work.join("backup-rotate-bin");
   let compile = Command::new("rustc")
-    .args(["--edition", "2021"])
+    .args(["--edition", "2021", "-O"])
     .arg(&script_src)
     .arg("-o")
     .arg(&script)
@@ -1215,7 +1215,30 @@ Expire-Date: 0
     } else {
       let stub_bin = work.join("case9-bin");
       fs::create_dir_all(&stub_bin).map_err(|e| e.to_string())?;
-      let backup_abs = "/opt/openIllustration/scripts/backup-rotate.rs";
+      let backup_abs = "/opt/openIllustration/target/release/backup-rotate";
+      let standalone_unit = repo_root.join("deploy").join("openillustration-backup.service");
+      let standalone_exec = fs::read_to_string(&standalone_unit)
+        .unwrap_or_default()
+        .lines()
+        .find(|l| l.starts_with("ExecStart="))
+        .map(|l| l["ExecStart=".len()..].to_string())
+        .unwrap_or_default();
+      if start_cmd != backup_abs {
+        println!(
+          "FAIL case 9: window unit ExecStart must be precompiled binary `{backup_abs}`, got `{start_cmd}`"
+        );
+        ctx.failures += 1;
+      } else {
+        println!("PASS case 9: window unit uses precompiled backup-rotate binary");
+      }
+      if standalone_exec != backup_abs {
+        println!(
+          "FAIL case 9: backup unit ExecStart must be precompiled binary `{backup_abs}`, got `{standalone_exec}`"
+        );
+        ctx.failures += 1;
+      } else {
+        println!("PASS case 9: backup unit uses precompiled backup-rotate binary");
+      }
       let systemctl_log = work.join("case9-systemctl.log");
       let case9_backup_dir = ctx.new_backup_dir("case9-backups");
       write_exec(

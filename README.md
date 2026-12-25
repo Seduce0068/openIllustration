@@ -190,6 +190,10 @@ cargo run -p server --bin verify_audit_log -- --database-url file:/path/to/local
 各コマンドの前提・失敗時の扱い・復旧手順は
 [バックアップ・リストア Runbook](docs/BACKUP_RESTORE_RUNBOOK.md) と
 [監査エクスポート Runbook](docs/AUDIT_EXPORT_RUNBOOK.md) を参照してください。
+本番の systemd / cron 配置では、`ProtectHome=true` / `ProtectSystem=strict` や最小 `PATH` 下で
+`rust-script` に依存しないよう、`scripts/backup-rotate.rs` と `scripts/backup-cron-wrapper.rs` を
+`rustc --edition 2021 -O` で `target/release/` へ事前コンパイルして配置します（手順は
+[バックアップ・リストア Runbook](docs/BACKUP_RESTORE_RUNBOOK.md) を参照）。
 7 つの運用 CLI のうち `doctor` は設定診断専用の別契約で DB トークンを扱わない。
 残り6つ（`backup_db` / `restore_db` / `sign_audit_export` / `verify_audit_log` /
 `verify_audit_export` / `verify_backup`）はすべて `--database-token` を拒否する

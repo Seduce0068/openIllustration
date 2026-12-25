@@ -10,7 +10,7 @@ Documentation=file:///opt/openIllustration/docs/BACKUP_RESTORE_RUNBOOK.md
 # 既定 03:17。backup_db は生存 instance.lock を検出するとバックアップを拒否するため、
 # 利用環境のサーバー停止メンテナンス窓に合わせて OnCalendar を変更すること。
 # オーケストレーションは openillustration-backup-window.service が行う
-# （ExecStartPre でアプリ unit 停止 → ExecStart で backup-rotate.rs →
+# （ExecStartPre でアプリ unit 停止 → ExecStart で事前コンパイル済み backup-rotate →
 # ExecStopPost でアプリ unit 起動）。バックアップ失敗時も ExecStopPost が
 # 実行されるため、アプリが停止したまま放置されることはない。
 OnCalendar=*-*-* 03:17:00
