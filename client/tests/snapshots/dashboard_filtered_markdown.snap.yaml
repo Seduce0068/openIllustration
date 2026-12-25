@@ -1,0 +1,23 @@
+routing:
+  hash: "#dashboard?cid=bafybeiexample01"
+  known_view_hash: true
+  resolved_view: "dashboard"
+feed:
+  query_string: "?q=cat%20art&tag=original&type=illustration&favorite_only=1"
+  filters_active: true
+  empty_state: "条件に一致するコンテンツはありません。"
+  card_link_query: "?cid=bafybeiexample01"
+  report_prefill_query: "?report_cid=bafybeiexample01"
+content_card:
+  aria_label: "Sunset <Sky> & Clouds"
+  meta_html: "<h3 class=\"text-sm font-bold tracking-wide text-white break-words\">Sunset &lt;Sky&gt; &amp; Clouds</h3>\n<p class=\"mt-1 text-[10px] text-gray-400 leading-relaxed whitespace-pre-wrap break-words\">Painted with &quot;soft&quot; brushes.</p>\n<div class=\"mt-2 flex flex-wrap gap-1\"><span class=\"text-[8px] border border-white/10 px-1 text-gray-400\">#landscape</span><span class=\"text-[8px] border border-white/10 px-1 text-gray-400\">#sunset</span></div>"
+  neutralized_url_count: 1
+  markdown_html: "<h1 id=\"overview\">Overview</h1>\n<p>Safe <a href=\"https://example.org\">link</a> and <a href=\"#\">blocked</a>.</p>\n<h2 id=\"notes\">Notes</h2>\n<p>Details.</p>\n"
+  toc_html: "<a class=\"block py-1 text-[10px] text-gray-400 hover:text-green-500 truncate\" style=\"padding-left:0em\" href=\"#overview\">Overview</a>\n<a class=\"block py-1 text-[10px] text-gray-400 hover:text-green-500 truncate\" style=\"padding-left:2em\" href=\"#notes\">Notes</a>\n"
+moderation:
+  report_validation: "ok"
+  report_byte_error: null
+  vote_error: "投票に失敗しました (HTTP 409)."
+  reports_error: "投票一覧の取得に失敗しました (HTTP 403)."
+  stats_error: "集計の取得に失敗しました。"
+  public_stats_stale: false
