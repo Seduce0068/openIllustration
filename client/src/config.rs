@@ -232,9 +232,10 @@ pub(crate) const API_BASE: ApiOrigin = ApiOrigin;
 pub(crate) const CLIENT_METRICS_ENABLED: bool =
     metrics_enabled_from_env(option_env!("OIL_CLIENT_METRICS"));
 
-/// ビルド時真偽値の共通判定（const fn）。`"0"` / `"false"`（大小文字無視）を無効、
-/// 未設定とその他を有効とみなす。サーバ側 parse_bool_env は受理値外を fail-closed で
-/// 拒否するが、ビルド時フラグは開発既定を維持するため受理値外も有効として扱う点が異なる。
+/// opt-out 型ビルド時フラグの共通判定（const fn、`OIL_CLIENT_METRICS` 用）。
+/// `"0"` / `"false"`（大小文字無視）を無効、未設定とその他を有効とみなす。
+/// 開発用モック認証（`OIL_MOCK_AUTH`）は fail-closed が必要なため本関数を使わず
+/// `mock_auth_enabled_from_env` で判定する。
 pub(crate) const fn build_flag_enabled(value: Option<&str>) -> bool {
     match value {
         Some(v) => {
@@ -261,13 +262,27 @@ pub(crate) const fn metrics_enabled_from_env(value: Option<&str>) -> bool {
     build_flag_enabled(value)
 }
 
-/// 開発用モック認証の有効/無効。ビルド時に `OIL_MOCK_AUTH=0` を指定すると注記を止める。
-/// 未設定（既定）は有効とする（現行の開発用モック認証契約を維持するため）。
+/// 開発用モック認証の有効/無効（fail-closed）。
+/// ビルド時に `OIL_MOCK_AUTH=1` または `OIL_MOCK_AUTH=true`（大小文字無視）を明示指定した
+/// 場合のみ有効とし、未設定およびその他の値はすべて無効とする。
 pub(crate) const MOCK_AUTH_ENABLED: bool = mock_auth_enabled_from_env(option_env!("OIL_MOCK_AUTH"));
 
-/// ビルド時設定値からモック認証の可否を決める（純粋関数）。
+/// ビルド時設定値からモック認証の可否を決める（純粋関数・fail-closed）。
+/// `"1"` / `"true"`（大小文字無視）のみ有効、未設定・不正値はすべて無効とする。
 pub(crate) const fn mock_auth_enabled_from_env(value: Option<&str>) -> bool {
-    build_flag_enabled(value)
+    match value {
+        Some(v) => {
+            let bytes = v.as_bytes();
+            let one = bytes.len() == 1 && bytes[0] == b'1';
+            let true_word = bytes.len() == 4
+                && (bytes[0] == b't' || bytes[0] == b'T')
+                && (bytes[1] == b'r' || bytes[1] == b'R')
+                && (bytes[2] == b'u' || bytes[2] == b'U')
+                && (bytes[3] == b'e' || bytes[3] == b'E');
+            one || true_word
+        }
+        None => false,
+    }
 }
 
 /// サーバーの本文制限と同じ 10 MiB。選択時に拒否して無駄な送信を避ける。

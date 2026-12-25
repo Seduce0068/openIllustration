@@ -21,12 +21,11 @@ generated:
   判定は共有ヘルパ `mock_auth_with_production_config_error` が担い、`doctor` の
   `mock_auth_with_production_config` カテゴリと同じ契約（固定文言・値/オリジン非エコー）を共有する。
   モック経由で任意 `user_hash` の JWT が発行される状態を防ぐため、本番相当の設定は必ず隔離する。
-- クライアントのビルドでは本番成果物に `OIL_MOCK_AUTH=0` を指定し、
-  ログイン画面の開発用モック認証注記（`data-testid="mock-auth-notice"`）を出さない。
-  未設定（既定）は注記を表示する開発用契約で、`"0"` / `"false"`（大小文字無視）が無効化する。
-  サーバ側の起動時真偽値は受理値外を fail-closed で拒否するが、ビルド時フラグは開発既定を維持するため
-  未設定・その他の値を有効として扱う（契約の差に注意）。`ALLOW_MOCK_AUTH` がサーバー起動時の設定であるのに対し、`OIL_MOCK_AUTH` はクライアントのビルド時設定である。
-  
+- クライアントのビルド時変数 `OIL_MOCK_AUTH` は fail-closed とし、`"1"` / `"true"`（大小文字無視）を
+  明示指定した場合のみログイン画面の開発用モック認証注記（`data-testid="mock-auth-notice"`）を表示する。
+  未設定・`"0"`・`"false"`・その他不正値はすべて無効（非表示）となる。本番成果物では未設定または
+  `OIL_MOCK_AUTH=0` を指定する。`ALLOW_MOCK_AUTH` がサーバー起動時の設定であるのに対し、
+  `OIL_MOCK_AUTH` はクライアントのビルド時設定である。
 - `JWT_SECRET` は必須。32バイト未満は起動時に拒否する。十分な強度のランダム値を秘密管理基盤から注入し、ソース・ログ・配布物に含めない。
 - `JWT_RSA_PRIVATE_KEY_PEM` を設定すると RS256 で署名する。検証用の公開鍵は
   秘密鍵から導出し、別途設定させない。許可アルゴリズムは起動時に確定し、
@@ -237,14 +236,14 @@ generated:
   昇格は運用者の明示承認を要する手作業とし、スクリプトは期待値を自動上書きしない。
   リストアでは復元対象世代に紐付いた root を `--expect-root` へ渡す。
   本番では `AUDIT_EXPECT_ROOT` の設定が必須（本番起動ゲート）。本番相当（`ALLOW_MOCK_AUTH` 無効）では未設定・非 UTF-8・
-   不正 hex（空・空白のみ・前後空白付きを含む）を固定文言で起動拒否し、値・バイトはエコーしない。
-   判定は共有ヘルパ `production_audit_expect_root_error` が担い、`production_config_errors` と
-   同じ設定フェーズ（DB 接続・マイグレーション・instance.lock・FK 検査より前）で検証する。
-   `backup-rotate.sh` 自体は未設定時も内部整合性チェックのみで動作する従来契約を維持し、
+  不正 hex（空・空白のみ・前後空白付きを含む）を固定文言で起動拒否し、値・バイトはエコーしない。
+  判定は共有ヘルパ `production_audit_expect_root_error` が担い、`production_config_errors` と
+  同じ設定フェーズ（DB 接続・マイグレーション・instance.lock・FK 検査より前）で検証する。
+  `backup-rotate.sh` 自体は未設定時も内部整合性チェックのみで動作する従来契約を維持し、
   （既存運用を壊さない）うえで、verify_audit_log / verify_audit_export の双方で root 値はエラー文言へエコーしない。
-   `doctor` は同じ共有判定を `audit_expect_root` カテゴリの固定文言警告へ反映し、
-   値はエコーしない（既定は警告のみ、
-   `--strict` のときだけ失敗）。
+  `doctor` は同じ共有判定を `audit_expect_root` カテゴリの固定文言警告へ反映し、
+  値はエコーしない（既定は警告のみ、
+  `--strict` のときだけ失敗）。
 - 監査スナップショットは `sign_audit_export` で署名し、`verify_audit_export` で公開鍵検証する（[AUDIT_EXPORT_RUNBOOK.md](AUDIT_EXPORT_RUNBOOK.md)
   ）。秘密鍵はファイルで厳重管理し、CLI 引数や環境変数へ内容を渡さない。
   `sign_audit_export` は起動時に署名鍵 PEM を `canonicalize` して権限を検査し、owner-only
@@ -256,15 +255,15 @@ generated:
   失敗時は一時ファイルを残す（詳細は直下の監査エクスポートの項目を参照）。
   公開成功後に staging 削除が失敗した場合は警告ログへ留め、公開は成功扱い（終了コード 0）とする。
   ログへは staging パスのみを出し、スナップショットの値や CID は出さない。
-   手順は [AUDIT_EXPORT_RUNBOOK.md](AUDIT_EXPORT_RUNBOOK.md)。
-   `verify_chain` は `reasons_masked=true` のとき全 entry の `reason` がマスク済みであることを検証する。
-   署名対象 `signature_payload()` は `reasons_masked=true` のとき entries_json を `masked` 印付きで含むため、
-   この検査は署名対象フィールドの整合確認であり、署名検証結果と矛盾しない。
+  手順は [AUDIT_EXPORT_RUNBOOK.md](AUDIT_EXPORT_RUNBOOK.md)。
+  `verify_chain` は `reasons_masked=true` のとき全 entry の `reason` がマスク済みであることを検証する。
+  署名対象 `signature_payload()` は `reasons_masked=true` のとき entries_json を `masked` 印付きで含むため、
+  この検査は署名対象フィールドの整合確認であり、署名検証結果と矛盾しない。
 - 監査エクスポートの公開経路は `hard_link` による create_new 相当の原子的公開へ変更し、既存ファイルは
   競合として拒否する（存在チェックと公開の TOCTOU を解消）。hard_link が使えない環境
   （クロスデバイス等）は明示エラーとなり、`rename` へのフォールバックは行わない（ADR-0013 P2）。公開失敗時は
   ステージングを残し、値や CID をエコーしない。公開成功後のステージング削除失敗は警告のみで
-   成功扱いとし、誤った失敗通知と再実行拒否を防ぐ。ステージング名は PID と unix_millis
+  成功扱いとし、誤った失敗通知と再実行拒否を防ぐ。ステージング名は PID と unix_millis
   （`.tmp-<pid>-<unix_millis>`）を含め、クラッシュ残骸による再実行ブロックを防ぐ。
   `content_audit_log` / `governance_audit_log` が両方 0 件のときは `--allow-empty` の明示が無い限り
   エクスポートを拒否し、`verify_audit_log` も空ログを `--expect-root` 未指定時を含め固定文言で拒否する
@@ -357,8 +356,8 @@ generated:
   認証リクエストごとに照会し、他プロセスの失効を即時に反映する。
   起動時ロードのメモリは positive-only キャッシュ（失効済みのみ保持、miss 時に DB 照会、否定結果は非キャッシュ）としてのみ残す。
   書き込み経路（logout / BAN / backchannel）は DB コミットを先に確定し、メモリ更新はその後に置く。
-   backchannel の更新時刻は logout token の `iat` とし、再送・古い `iat` では `revoked_at` を前進させず、
-   DB 変更0件のときはメモリ更新と `revoke_refresh_tokens_for_sub` を実行しない。
+  backchannel の更新時刻は logout token の `iat` とし、再送・古い `iat` では `revoked_at` を前進させず、
+  DB 変更0件のときはメモリ更新と `revoke_refresh_tokens_for_sub` を実行しない。
 - 起動時の外部キー検査（`PRAGMA foreign_key_check`）で孤立行を検出した場合、本番相当
   （`ALLOW_MOCK_AUTH` 無効）は検査失敗時と同様に起動を拒否する（fail-closed）。
   開発（`ALLOW_MOCK_AUTH=1`）では起動を止めず warn のみとする。`PRAGMA foreign_keys` は
@@ -382,8 +381,8 @@ generated:
   暗号化成果物は `<stamp>.db.gpg` で、復元時は `gpg --decrypt` の復号先を `RESTORED_DB` に
   統一する。`verify_backup --input "$RESTORED_DB"` の成功を前提に、
   `restore_db --backup "$RESTORED_DB"` を実行する（Runbook「リストア（復旧訓練）」参照）。
-   初回復元（safety copy なし）で公開後の再検証が失敗した場合は、公開した target を削除して
-   復元前の状態へ戻し、削除自体が失敗した場合はその旨を元のエラーへ併記する。
+  初回復元（safety copy なし）で公開後の再検証が失敗した場合は、公開した target を削除して
+  復元前の状態へ戻し、削除自体が失敗した場合はその旨を元のエラーへ併記する。
   `deploy/openillustration-backup.cron` のジョブ行は `backup-cron-wrapper.sh` のみを実行し、
   常時稼働環境では `instance.lock` で拒否されるため、root 側スケジューラで
   stop→wrapper→start を併設するまで有効化しない。配置後は手動1回実行して成功ログを確認する。
@@ -416,18 +415,18 @@ generated:
   黙ってデータを修正せず、運用側の確認を強制するための動作である。
   並行注文対策（R1-26）は新規マイグレーションを追加せず、`create_order` が
   書き込みロックとトランザクション内で採番を直列化することで実現する。
-   verify の CAS 更新が UNIQUE 違反で失敗したときは、メッセージ文字列だけを根拠に
-   「同一送金の再利用」と判断せず、SQLite の extended code（2067）に加えて違反カラム名が
-   `payment_orders(chain_id, tx_hash, log_index)` のときだけ 400 の再利用扱いとする。
-   他の UNIQUE インデックス（例: `derivation_index`）や非 UNIQUE エラーは Internal(500) へ伝播させる。
+  verify の CAS 更新が UNIQUE 違反で失敗したときは、メッセージ文字列だけを根拠に
+  「同一送金の再利用」と判断せず、SQLite の extended code（2067）に加えて違反カラム名が
+  `payment_orders(chain_id, tx_hash, log_index)` のときだけ 400 の再利用扱いとする。
+  他の UNIQUE インデックス（例: `derivation_index`）や非 UNIQUE エラーは Internal(500) へ伝播させる。
 - IPv6のみの制御をプロキシ経由で使う場合、`TRUSTED_PROXY_CIDRS` に信頼済みプロキシの範囲のみを
   設定する。プロキシの `X-Forwarded-For`（XFF）は**上書きを推奨**するが、**追記も可**である。
   追記型（末尾がピア）ではサーバーが末尾のピアを除去して最左のクライアントを採用し、
   上書き型（末尾がピアでない）では末尾を採用する。信頼済みピアで解決できない場合は 403 となる。
   ネットワーク層でも許可方針を実装する。
-   読取は `common::env::read_env` に一本化し、非 UTF-8 は固定文言の警告のうえ空範囲として
-   fail-closed に倒す（生バイトも設定値もログへ出さず、キー名と理由のみを警告する）。
-   `run()` の起動ログも同じ分類結果を使い、非 UTF-8 は未設定と同じ「not configured」として扱う。
+  読取は `common::env::read_env` に一本化し、非 UTF-8 は固定文言の警告のうえ空範囲として
+  fail-closed に倒す（生バイトも設定値もログへ出さず、キー名と理由のみを警告する）。
+  `run()` の起動ログも同じ分類結果を使い、非 UTF-8 は未設定と同じ「not configured」として扱う。
 - ログにJWT、署名、個人情報、投稿本文、Pinataトークンを出さない。現状のエラー応答は500系の内部詳細を
   ログのみに保ち、クライアントへは固定文言 `Internal server error` を返す（開発時は
   `EXPOSE_INTERNAL_ERRORS=1` で詳細を公開）。観測性は `LOG_FORMAT=json` と `/metrics` で提供し、
@@ -464,24 +463,24 @@ generated:
 - 本番起動前の設定診断は `cargo run -p server --bin doctor -- [--strict]` で行う。
   既定は問題を警告するのみで終了コード0、`--strict` を付けたときのみ問題があれば終了コード1とする。
   秘密情報の値は一切出力しない。本番必須設定の判定は既存の fail-closed ロジックへ委譲する。
-   `doctor --strict` の警告対象には `ALLOW_IPV4_LOCALHOST`（有効時）と `TRUSTED_PROXY_CIDRS`
-   （設定時）も含まれる。いずれも設定値は出力せず有無のみを警告する。前者は本番で無効化し、
-   後者は信頼済みプロキシ範囲のみを設定して意図を確認する（意図的な利用なら警告は許容）。
+  `doctor --strict` の警告対象には `ALLOW_IPV4_LOCALHOST`（有効時）と `TRUSTED_PROXY_CIDRS`
+  （設定時）も含まれる。いずれも設定値は出力せず有無のみを警告する。前者は本番で無効化し、
+  後者は信頼済みプロキシ範囲のみを設定して意図を確認する（意図的な利用なら警告は許容）。
 - `production` カテゴリはバックアップ設定の整合も診断する（本番相当・`ALLOW_MOCK_AUTH` 無効時のみ）。
-   `BACKUP_GPG_RECIPIENT` 未設定、`OFFSITE_COPY_CMD` / `OFFSITE_DEST` の片方だけ設定、
-   `ALERT_CMD` に実行不可のパスを指定した場合に固定文言で警告し、設定値は出力しない。
-   `OFFSITE_COPY_CMD` に実行不可のパスを指定した場合も、ALERT_CMD と同じ
-   `is_executable_file` 判定で固定文言警告する（`backup-rotate.sh` の fail-closed と同契約、
-   カテゴリ数は不変）。
+  `BACKUP_GPG_RECIPIENT` 未設定、`OFFSITE_COPY_CMD` / `OFFSITE_DEST` の片方だけ設定、
+  `ALERT_CMD` に実行不可のパスを指定した場合に固定文言で警告し、設定値は出力しない。
+  `OFFSITE_COPY_CMD` に実行不可のパスを指定した場合も、ALERT_CMD と同じ
+  `is_executable_file` 判定で固定文言警告する（`backup-rotate.sh` の fail-closed と同契約、
+  カテゴリ数は不変）。
 - `age_policy` カテゴリは年齢判定の基準日（`TZ`）も診断する。`TZ` 未設定で UTC へ
-   フォールバックする場合、`AGE_TARGET_REGIONS` に対して基準日のオフセットが不整合な場合に
-   固定文言で警告し、設定値は出力しない。
-   `TZ` の読取は `common::env::read_env` ベースの `configured_tz()` に一本化し、
-   `run()` の年齢境界判定と `validate_age` が同じ分類結果を共有する。非 UTF-8 は
-   生バイトを保持せず `None`（UTC フォールバック）へ倒し、doctor は
-   `classify(lookup("TZ"))` の `EnvValue::NonUtf8` を固定文言の未設定警告として扱う。
+  フォールバックする場合、`AGE_TARGET_REGIONS` に対して基準日のオフセットが不整合な場合に
+  固定文言で警告し、設定値は出力しない。
+  `TZ` の読取は `common::env::read_env` ベースの `configured_tz()` に一本化し、
+  `run()` の年齢境界判定と `validate_age` が同じ分類結果を共有する。非 UTF-8 は
+  生バイトを保持せず `None`（UTC フォールバック）へ倒し、doctor は
+  `classify(lookup("TZ"))` の `EnvValue::NonUtf8` を固定文言の未設定警告として扱う。
 - 上記2カテゴリの追加項目は既存の23カテゴリ内に含まれ、カテゴリ数は変わらない。
-   既定は警告のみで終了コード0、`--strict` のときだけ問題として終了コード1とする。
+  既定は警告のみで終了コード0、`--strict` のときだけ問題として終了コード1とする。
 - **Runbook（本番起動前ローカルゲート）**: 秘密管理基盤から本番相当の環境変数を注入し、
   `cargo run -p server --bin doctor -- --strict` を実行して終了コード0を確認してからデプロイする。
   診断は既存の23カテゴリ固定（`check23`）と `audit_expect_root` / `production` /
@@ -490,7 +489,7 @@ generated:
 - liveness は `GET /health`（プロセス生存のみ、固定 200）。readiness は `GET /ready` とし、DB への `SELECT 1` が成功し停止処理中でなければ 200、それ以外は 503
   を返す。停止シグナル（SIGTERM / SIGINT）受信時は、まず `shutting_down` を立てて readiness を即 503 にし、
   固定のドレイン窓（`READINESS_DRAIN_WINDOW`）をおいてから graceful shutdown を開始する。
-   LB がヘルスチェックでこのインスタンスを除外してから drain するため、新規リクエストの到着を抑える。いずれも IPv6/IP ゲートの対象（バイパスしない）。
+  LB がヘルスチェックでこのインスタンスを除外してから drain するため、新規リクエストの到着を抑える。いずれも IPv6/IP ゲートの対象（バイパスしない）。
 - readiness の意味は「このインスタンスが API リクエストを受けられるか」に限定する。IPFS / JPKI / チェーンなどの外部依存が壊れても、影響を受けるエンドポイントは個別にエラーを返し、他機能は継続できるため
   readiness は 200 を維持する（意図的な設計判断）。外部依存の障害検知は `GET /metrics` のエラーカウンタと WARN ログ（IPFS チェックサム不整合等）で行い、アラート通知先へ接続して監視する。
   外部依存を丸ごと停止させる運用が必要になった場合は、ロードバランサー側のヘルスチェックではなく専用の依存チェックを別途設計する。
@@ -514,7 +513,7 @@ generated:
   集計される（event/count のみ・機微情報は送らない）。いずれも参考値であり単独アラートに使わない。カウンタはプロセス内で再起動時にゼロへ戻る。
   このカウンタは参考値であり、アラート判定や請求等の意思決定に単独で使わない。
   エンドポイントは認証不要だが、加算は1リクエストにつき1固定であり、
-   `count=1000` の連投による増幅は60/分/IPのレート制限へ低減される。
+  `count=1000` の連投による増幅は60/分/IPのレート制限へ低減される。
   累積値は実際の被害や不正の規模を保証しない。判断には認証済みデータや
   サーバー側の独立した記録を突き合わせる。
 - クライアント側メトリクス送信の無効化: ビルド時に `OIL_CLIENT_METRICS=0`（または `false`、大小文字無視）を指定すると
@@ -538,7 +537,6 @@ generated:
   `openillustration_finalizer_last_success_timestamp_seconds`（最後の成功時刻、gauge）の5種を公開する。
   値は `AtomicU64` のプロセス内カウンタで、再起動時にゼロ（最終成功時刻は 0）へ戻る。
   これらは参考値であり、中立化URL件数と同様に単独のアラート判定・請求判断へ使わない。
-
 - CI の依存ゲートは cargo-deny の4契約（licenses / advisories / bans / sources）を
   `extra_gates` で実行する。`bans` は `multiple-versions = "deny"` とし、既知の重複だけを
   `deny.toml` の exact version skip（`version = "=x.y.z"`）へ列挙する。新規バージョンの
@@ -567,7 +565,6 @@ generated:
   合意前の **Level 0（観測可能性）** は観測値が有限かつ 0 以上で保存されることを
   pass 条件とし、受入の根拠には使わない。受入値・対応マトリクス・最小バージョンが
   未決定の間は「合意済み」とみなさず、移行を完了しない。
-
 - 失効判定の DB 正本化に伴う per-request SELECT 増分は ADR-0011 の
   **Level 0（観測可能性）** の観測値として記録する。有限かつ 0 以上の値が保存されることを
   pass 条件とし、受入の根拠には使わない（Level 1 の受入値は ADR-0011 合意後に適用する）。
@@ -719,22 +716,22 @@ generated:
   行わない。残る per-request 読込の `ALLOW_IPV4_LOCALHOST` は `Valid(true)` 以外を
   安全側 `false` として fail-closed とし、`doctor` は既存カテゴリ内で固定文言の警告を
   出す。いずれも生バイトはログ・エラー文言へエコーしない。
-   `AGE_*` も `std::env::var` と同じ Result 契約で読み、`NotPresent` のみ「未設定」とする。
-   非 UTF-8（`NotUnicode`）は Invalid として `AgePolicy::from_env_with` が固定文言で起動拒否する
-   （`AGE_REQUIRE_EXPLICIT_CONFIGURATION` は真偽値受理値列挙、`AGE_ENFORCEMENT_MODE` は
-   モード受理値列挙）。`doctor` は同じ判定を `age_policy` カテゴリの固定文言警告へ反映する。
-   いずれも値・生バイトはエコーしない。
+  `AGE_*` も `std::env::var` と同じ Result 契約で読み、`NotPresent` のみ「未設定」とする。
+  非 UTF-8（`NotUnicode`）は Invalid として `AgePolicy::from_env_with` が固定文言で起動拒否する
+  （`AGE_REQUIRE_EXPLICIT_CONFIGURATION` は真偽値受理値列挙、`AGE_ENFORCEMENT_MODE` は
+  モード受理値列挙）。`doctor` は同じ判定を `age_policy` カテゴリの固定文言警告へ反映する。
+  いずれも値・生バイトはエコーしない。
 - `JWT_RSA_PRIVATE_KEY_PEM` / `JWT_SECRET` / `JWT_RSA_VERIFICATION_KEYS` と
-   `IPFS_GATEWAYS` / `IPFS_TIMEOUT_SECS` / `IPFS_MAX_ATTEMPTS` /
-   `PAYMENT_RECEIVING_ADDRESS` / `PAYMENT_RECEIVING_XPUB` も
-   `common::env::read_env` で一度だけ読み、未設定 / 非 UTF-8 / 有効値を区別する。
-   JWT の非 UTF-8 は「未設定」と混同すると署名アルゴリズムが黙って切り替わるため
-   固定文言で起動拒否とし、IPFS の非 UTF-8 は固定文言の警告のうえ未設定と同じく
-   機能を無効化する（fail-closed）。決済の `PAYMENT_RECEIVING_XPUB` は非 UTF-8・不正値・
-   xprv を設定フェーズで起動拒否し、旧 `PAYMENT_RECEIVING_XPRV` の設定も拒否する。`doctor` は
-   `common::env::classify(lookup(..))` と共有分類関数 `env_value_for_use` で同じ区別を行い、
-   `production` カテゴリ内へ固定文言の警告をマージする（check23 は不変）。
-   いずれも設定値・生バイトをエコーしない。
+  `IPFS_GATEWAYS` / `IPFS_TIMEOUT_SECS` / `IPFS_MAX_ATTEMPTS` /
+  `PAYMENT_RECEIVING_ADDRESS` / `PAYMENT_RECEIVING_XPUB` も
+  `common::env::read_env` で一度だけ読み、未設定 / 非 UTF-8 / 有効値を区別する。
+  JWT の非 UTF-8 は「未設定」と混同すると署名アルゴリズムが黙って切り替わるため
+  固定文言で起動拒否とし、IPFS の非 UTF-8 は固定文言の警告のうえ未設定と同じく
+  機能を無効化する（fail-closed）。決済の `PAYMENT_RECEIVING_XPUB` は非 UTF-8・不正値・
+  xprv を設定フェーズで起動拒否し、旧 `PAYMENT_RECEIVING_XPRV` の設定も拒否する。`doctor` は
+  `common::env::classify(lookup(..))` と共有分類関数 `env_value_for_use` で同じ区別を行い、
+  `production` カテゴリ内へ固定文言の警告をマージする（check23 は不変）。
+  いずれも設定値・生バイトをエコーしない。
 - 年齢/地域ポリシーの有効設定値（`AGE_*` と `GET /policy/age` の応答内容）は非秘密かつ常時公開。新しいポリシー項目を追加する際も秘密情報を含めないこと。
 - マイグレーションディレクトリの探索には開発便宜として `CARGO_MANIFEST_DIR` を参照する।
 
