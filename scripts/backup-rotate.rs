@@ -17,7 +17,7 @@ static HEARTBEAT_TMP: Mutex<Option<PathBuf>> = Mutex::new(None);
 static ALERT_CMD: Mutex<Option<String>> = Mutex::new(None);
 
 fn set_stage(s: &str) {
-    *STAGE.lock().unwrap() = s.to_string();
+    *STAGE.lock().unwrap_or_else(|e| e.into_inner()) = s.to_string();
 }
 
 fn is_executable(path: &Path) -> bool {
@@ -49,10 +49,19 @@ fn command_available(bin: &str) -> bool {
     }
 }
 
+fn spawn_error_code(program: &str, err: &std::io::Error) -> i32 {
+    eprintln!("error: failed to execute `{}`: {}", program, err);
+    match err.kind() {
+        std::io::ErrorKind::NotFound => 127,
+        std::io::ErrorKind::PermissionDenied => 126,
+        _ => 126,
+    }
+}
+
 fn run_cmd_status(program: &str, args: &[&str]) -> i32 {
     match Command::new(program).args(args).status() {
         Ok(s) => s.code().unwrap_or(1),
-        Err(_) => 1,
+        Err(e) => spawn_error_code(program, &e),
     }
 }
 
@@ -63,7 +72,7 @@ fn run_cmd_output(program: &str, args: &[&str]) -> Result<(i32, String), i32> {
             let stdout = String::from_utf8_lossy(&o.stdout).to_string();
             Ok((code, stdout))
         }
-        Err(_) => Err(1),
+        Err(e) => Err(spawn_error_code(program, &e)),
     }
 }
 
@@ -141,33 +150,33 @@ fn assert_publishable(target: &Path) -> Result<(), i32> {
 
 fn run_bin(bin_dir: &Path, name: &str, args: &[String]) -> i32 {
     let path = bin_dir.join(name);
-    let mut cmd = if is_executable(&path) {
+    let (program_label, mut cmd) = if is_executable(&path) {
         let mut c = Command::new(&path);
         c.args(args);
-        c
+        (path.display().to_string(), c)
     } else {
         let mut c = Command::new("cargo");
         c.args(["run", "--quiet", "-p", "server", "--bin", name, "--"]);
         c.args(args);
-        c
+        ("cargo".to_string(), c)
     };
     match cmd.status() {
         Ok(s) => s.code().unwrap_or(1),
-        Err(_) => 1,
+        Err(e) => spawn_error_code(&program_label, &e),
     }
 }
 
 fn run_bin_output(bin_dir: &Path, name: &str, args: &[String]) -> Result<(i32, String), i32> {
     let path = bin_dir.join(name);
-    let mut cmd = if is_executable(&path) {
+    let (program_label, mut cmd) = if is_executable(&path) {
         let mut c = Command::new(&path);
         c.args(args);
-        c
+        (path.display().to_string(), c)
     } else {
         let mut c = Command::new("cargo");
         c.args(["run", "--quiet", "-p", "server", "--bin", name, "--"]);
         c.args(args);
-        c
+        ("cargo".to_string(), c)
     };
     match cmd.output() {
         Ok(o) => {
@@ -175,7 +184,7 @@ fn run_bin_output(bin_dir: &Path, name: &str, args: &[String]) -> Result<(i32, S
             let stdout = String::from_utf8_lossy(&o.stdout).to_string();
             Ok((code, stdout))
         }
-        Err(_) => Err(1),
+        Err(e) => Err(spawn_error_code(&program_label, &e)),
     }
 }
 
@@ -234,13 +243,13 @@ fn hex_digit(c: char) -> bool {
 }
 
 fn cleanup_failure() {
-    if let Some(p) = TMP_DIR.lock().unwrap().take() {
+    if let Some(p) = TMP_DIR.lock().unwrap_or_else(|e| e.into_inner()).take() {
         let _ = Command::new("rm").args(["-rf", "--", p.to_str().unwrap_or("")]).status();
     }
-    if let Some(p) = ROTATION_LIST.lock().unwrap().take() {
+    if let Some(p) = ROTATION_LIST.lock().unwrap_or_else(|e| e.into_inner()).take() {
         let _ = Command::new("rm").args(["-f", "--", p.to_str().unwrap_or("")]).status();
     }
-    if let Some(p) = HEARTBEAT_TMP.lock().unwrap().take() {
+    if let Some(p) = HEARTBEAT_TMP.lock().unwrap_or_else(|e| e.into_inner()).take() {
         let _ = Command::new("rm").args(["-f", "--", p.to_str().unwrap_or("")]).status();
     }
 }
@@ -252,8 +261,8 @@ fn main() {
     };
     if code != 0 {
         cleanup_failure();
-        let stage = STAGE.lock().unwrap().clone();
-        if let Some(cmd) = ALERT_CMD.lock().unwrap().clone() {
+        let stage = STAGE.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(cmd) = ALERT_CMD.lock().unwrap_or_else(|e| e.into_inner()).clone() {
             let msg = format!(
                 "openIllustration backup failed at {} (exit {}) on {}",
                 stage,
@@ -369,7 +378,7 @@ fn run() -> Result<(), i32> {
             eprintln!("ALERT_CMD is not executable: {}", alert_cmd);
             return Err(1);
         }
-        *ALERT_CMD.lock().unwrap() = Some(alert_cmd.clone());
+        *ALERT_CMD.lock().unwrap_or_else(|e| e.into_inner()) = Some(alert_cmd.clone());
     }
 
     // backup_dir checks
@@ -415,7 +424,7 @@ fn run() -> Result<(), i32> {
 
     let tmp_dir = mktemp_dir(&format!("{}/.{}-{}.XXXXXX", backup_dir.display(), prefix, stamp))?;
     let _ = run_cmd_status("chmod", &["700", "--", tmp_dir.to_str().unwrap_or("")]);
-    *TMP_DIR.lock().unwrap() = Some(tmp_dir.clone());
+    *TMP_DIR.lock().unwrap_or_else(|e| e.into_inner()) = Some(tmp_dir.clone());
     let tmp_db = tmp_dir.join(format!("{}.db", prefix));
     let tmp_encrypted = tmp_dir.join(format!("{}.db.gpg", prefix));
 
@@ -557,7 +566,7 @@ fn run() -> Result<(), i32> {
     if rc != 0 {
         return Err(rc);
     }
-    *TMP_DIR.lock().unwrap() = None;
+    *TMP_DIR.lock().unwrap_or_else(|e| e.into_inner()) = None;
 
     // offsite
     if !offsitecopy.is_empty() {
@@ -593,7 +602,7 @@ fn run() -> Result<(), i32> {
     set_stage("rotate");
     let cutoff = now_epoch - retention_days * 86400;
     let rotation_list_path = mktemp_file(&format!("{}/.{}-rotate.XXXXXX", backup_dir.display(), prefix))?;
-    *ROTATION_LIST.lock().unwrap() = Some(rotation_list_path.clone());
+    *ROTATION_LIST.lock().unwrap_or_else(|e| e.into_inner()) = Some(rotation_list_path.clone());
 
     // find | sort
     let find_child = Command::new(&find_bin)
@@ -677,7 +686,7 @@ fn run() -> Result<(), i32> {
     // heartbeat
     set_stage("heartbeat");
     let heartbeat_tmp_path = mktemp_file(&format!("{}/.{}-heartbeat.XXXXXX", backup_dir.display(), prefix))?;
-    *HEARTBEAT_TMP.lock().unwrap() = Some(heartbeat_tmp_path.clone());
+    *HEARTBEAT_TMP.lock().unwrap_or_else(|e| e.into_inner()) = Some(heartbeat_tmp_path.clone());
     let symlink = fs::symlink_metadata(&heartbeat_file)
         .map(|m| m.file_type().is_symlink())
         .unwrap_or(false);
@@ -700,10 +709,67 @@ fn run() -> Result<(), i32> {
     if rc != 0 {
         return Err(rc);
     }
-    *HEARTBEAT_TMP.lock().unwrap() = None;
+    *HEARTBEAT_TMP.lock().unwrap_or_else(|e| e.into_inner()) = None;
     eprintln!("==> heartbeat: {}", heartbeat_file.display());
 
     eprintln!("==> complete: kept={} pruned={} retention_days={}", scanned - pruned, pruned, retention_days);
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mutex_recovers_from_poison() {
+        let _ = std::panic::catch_unwind(|| {
+            let _guard = STAGE.lock().unwrap_or_else(|e| e.into_inner());
+            panic!("poison STAGE");
+        });
+        assert!(STAGE.is_poisoned());
+        set_stage("recovered");
+        assert_eq!(*STAGE.lock().unwrap_or_else(|e| e.into_inner()), "recovered");
+
+        let _ = std::panic::catch_unwind(|| {
+            let _guard = ALERT_CMD.lock().unwrap_or_else(|e| e.into_inner());
+            panic!("poison ALERT_CMD");
+        });
+        assert!(ALERT_CMD.is_poisoned());
+        *ALERT_CMD.lock().unwrap_or_else(|e| e.into_inner()) = Some("/bin/true".to_string());
+        assert_eq!(
+            *ALERT_CMD.lock().unwrap_or_else(|e| e.into_inner()),
+            Some("/bin/true".to_string())
+        );
+    }
+
+    #[test]
+    fn run_cmd_distinguishes_not_found_from_exit_one() {
+        let missing = "/nonexistent-openillustration-test-command-9f8e7d";
+        assert_eq!(run_cmd_status(missing, &[]), 127);
+        assert_eq!(run_cmd_output(missing, &[]), Err(127));
+        assert_eq!(run_cmd_status("false", &[]), 1);
+        assert_eq!(run_cmd_output("false", &[]), Ok((1, String::new())));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_cmd_returns_126_on_permission_denied() {
+        let path = env::temp_dir().join(format!(
+            "oi-backup-rotate-noexec-{}.sh",
+            std::process::id()
+        ));
+        fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
+        let mut perms = fs::metadata(&path).unwrap().permissions();
+        perms.set_mode(0o600);
+        fs::set_permissions(&path, perms).unwrap();
+
+        let path_str = path.to_str().unwrap();
+        let status_rc = run_cmd_status(path_str, &[]);
+        let output_res = run_cmd_output(path_str, &[]);
+        let _ = fs::remove_file(&path);
+
+        assert_eq!(status_rc, 126);
+        assert_eq!(output_res, Err(126));
+    }
 }
