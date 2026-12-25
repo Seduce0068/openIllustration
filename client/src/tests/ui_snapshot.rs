@@ -7,7 +7,9 @@
 
 use std::fmt::Write as _;
 use std::fs;
-use std::path::PathBuf;
+use std::io::Write as _;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::markdown::{
     illustration_aria_label, render_content_meta_html, render_markdown_with_neutralized_count,
@@ -43,7 +45,9 @@ pub(super) struct ClientSnapshotInput {
     pub(super) stats_now_ms: f64,
 }
 
-fn yaml_quote(value: &str) -> String {
+static SNAPSHOT_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+pub(super) fn yaml_quote(value: &str) -> String {
     let mut out = String::with_capacity(value.len() + 2);
     out.push('"');
     for ch in value.chars() {
@@ -53,6 +57,9 @@ fn yaml_quote(value: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
+            c if c.is_control() => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
             c => out.push(c),
         }
     }
@@ -143,20 +150,90 @@ pub(super) fn capture_client_semantic_snapshot(input: &ClientSnapshotInput) -> S
     out
 }
 
+pub(super) fn update_snapshots_requested(
+    update_value: Option<&str>,
+    ci_present: bool,
+) -> Result<bool, &'static str> {
+    if update_value != Some("1") {
+        return Ok(false);
+    }
+    if ci_present {
+        return Err("UPDATE_SNAPSHOTS=1 is refused when CI is set; regenerate snapshots locally");
+    }
+    Ok(true)
+}
+
+pub(super) fn validate_snapshot_name(name: &str) -> Result<(), String> {
+    if name.is_empty()
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains('\0')
+        || name.chars().any(|c| c.is_control())
+    {
+        return Err(format!(
+            "invalid snapshot name {name:?}: must be a single non-empty path component"
+        ));
+    }
+    let mut components = Path::new(name).components();
+    match (components.next(), components.next()) {
+        (Some(Component::Normal(_)), None) => Ok(()),
+        _ => Err(format!(
+            "invalid snapshot name {name:?}: must be a single path component"
+        )),
+    }
+}
+
 fn snapshot_path(name: &str) -> PathBuf {
+    validate_snapshot_name(name).unwrap_or_else(|err| panic!("{err}"));
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
         .join("snapshots")
         .join(format!("{name}.snap.yaml"))
 }
 
+fn write_snapshot_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
+    let parent = path.parent().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("snapshot path has no parent: {}", path.display()),
+        )
+    })?;
+    fs::create_dir_all(parent)?;
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("snapshot path has no UTF-8 file name: {}", path.display()),
+            )
+        })?;
+    let sequence = SNAPSHOT_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temp_path = parent.join(format!(
+        ".{file_name}.{}.{sequence}.tmp",
+        std::process::id()
+    ));
+    let result = (|| {
+        let mut file = fs::File::create(&temp_path)?;
+        file.write_all(contents.as_bytes())?;
+        file.sync_all()?;
+        fs::rename(&temp_path, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp_path);
+    }
+    result
+}
+
 pub(super) fn assert_semantic_snapshot(name: &str, actual: &str) {
     let path = snapshot_path(name);
-    if std::env::var("UPDATE_SNAPSHOTS").ok().as_deref() == Some("1") {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).expect("create snapshot directory");
-        }
-        fs::write(&path, actual).expect("write golden snapshot");
+    let update = update_snapshots_requested(
+        std::env::var("UPDATE_SNAPSHOTS").ok().as_deref(),
+        std::env::var_os("CI").is_some(),
+    )
+    .unwrap_or_else(|err| panic!("{err}"));
+    if update {
+        write_snapshot_atomic(&path, actual).expect("write golden snapshot atomically");
         return;
     }
 
