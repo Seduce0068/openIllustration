@@ -31,17 +31,17 @@ JPKI、JPYC、第三者検証可能な監査は、実装前だからといって
   R2-URL の回帰は既存 E2E 内へ統合し（下記の EXPORT-11 / REPORTS-ERR / 監査注記も既存テスト内へ統合）、新規 `test()` は追加していない（69件を維持）。
   低優先(1)〜(7)の E2E 側反映でも（EXPORT-11 / REPORTS-ERR / 監査注記の追加分は既存テスト内へ統合済み） `test()` 定義は増えていない（69件を維持）。
   `upload.spec.ts` / `export.spec.ts` の件数文言は2件のみ更新し、GENERATED_AT 期待値と
-   固定文言（禁止リスト）は据え置いた。
-   EXPORT-11 の解析失敗フェーズは `export.spec.ts` の既存1件目（ダウンロード成功シナリオ）内へ、
-   REPORTS-ERR の解析失敗フェーズは `moderation.spec.ts` の REPORTS-ERR-01 内へ、
-   監査注記のアサーション更新は `integrity.spec.ts` の既存 test 内へ追加した
-   （いずれも既存テスト内へ統合、新規 `test()` なし、E2E69件を維持）。
-   `moderation.spec.ts` は REPORT-ERR-01 内へ
+  固定文言（禁止リスト）は据え置いた。
+  EXPORT-11 の解析失敗フェーズは `export.spec.ts` の既存1件目（ダウンロード成功シナリオ）内へ、
+  REPORTS-ERR の解析失敗フェーズは `moderation.spec.ts` の REPORTS-ERR-01 内へ、
+  監査注記のアサーション更新は `integrity.spec.ts` の既存 test 内へ追加した
+  （いずれも既存テスト内へ統合、新規 `test()` なし、E2E69件を維持）。
+  `moderation.spec.ts` は REPORT-ERR-01 内へ
   空 CID / 空 reason の検証フェーズを、`search.spec.ts` は既存1件内へ `q='Ghost'` の
   0件表示とクリア復帰フェーズを、`integrity.spec.ts` は既存2件内へ
   aria-label フォールバックと要約注記のアサーションを追加した（新規 `test()` なし）。
-   byte 契約（CONTENT-06 / MOD-08）の境界回帰もクライアント側の既存 `#[cfg(test)]`
-   モジュール内へ単体テストとして統合し、E2E の `test()` は追加していない（69件を維持）。
+  byte 契約（CONTENT-06 / MOD-08）の境界回帰もクライアント側の既存 `#[cfg(test)]`
+  モジュール内へ単体テストとして統合し、E2E の `test()` は追加していない（69件を維持）。
   新規に参照する testid は `clear-search-filters`（条件付き空状態のクリアボタン）と
   `report-validation-error`（通報入力検証の `role="alert"`）、`upload-failed` /
   `report-failed`（失敗専用の `role="alert"`）で、既存の `dashboard-error` /
@@ -82,13 +82,13 @@ JPKI、JPYC、第三者検証可能な監査は、実装前だからといって
   AGE_POLICY_CONFIGURED3件＋バックアップ/TZ診断3件＋バックアップ生値判定1件＋LOG_FORMAT診断1件） / verify_audit_export 21件 / verify_backup 21件）も
   全て `server/src/bin/` 配下のサーバー側 bin テストであり、E2E 定義数は当時59件のまま（現在69件）。
   直近の SSRF 2件 / XFF 11件 / doctor 追加4件もサーバー側テストであり、E2E 定義数は当時59件のまま（現在69件）。
-   直近の年齢ゲート共通化（callback / refresh の設定必須403）・TZ 境界・`/me/export` の
-   読み取りトランザクションの5件も `server/src/tests.rs` のサーバー側テストであり、
-   E2E 定義数は当時59件のまま変更なし（現在69件）。
-   直近の監査理由マスク1件・投票署名 v2 の4件・一覧の `price` NULL 1件は
-   `server/src/tests.rs` のサーバー側テスト、エクスポート解析失敗1件は
-   `client/src/lib.rs` のクライアント側単体テストである。いずれも E2E 定義を増やさず、
-   E2E 定義数は当時59件のまま変更しない（現在69件）。
+  直近の年齢ゲート共通化（callback / refresh の設定必須403）・TZ 境界・`/me/export` の
+  読み取りトランザクションの5件も `server/src/tests.rs` のサーバー側テストであり、
+  E2E 定義数は当時59件のまま変更なし（現在69件）。
+  直近の監査理由マスク1件・投票署名 v2 の4件・一覧の `price` NULL 1件は
+  `server/src/tests.rs` のサーバー側テスト、エクスポート解析失敗1件は
+  `client/src/lib.rs` のクライアント側単体テストである。いずれも E2E 定義を増やさず、
+  E2E 定義数は当時59件のまま変更しない（現在69件）。
 
 ### export ファイル名の世代契約（R2-P2-DOCS）
 
@@ -167,7 +167,6 @@ R2-REFRESH-SEC では、上記の回復経路へ次の4契約を追加した（�
 - **epoch ガードの回帰**: `refresh_slot_epoch_mismatch_discards_stale_token` が
   claim → bump_refresh_epoch → complete(Token("stale")) の順で Failed を返し、
   REFRESHED_JWT へ書き戻されないことを検証する。
-
 - **失敗時のクリア**: `join_refresh` は `RefreshOutcome::Failed` のとき
   `clear_refreshed_jwt()` を呼ぶ。失効済み JWT を後続の試行へ渡さず、元の 401
   レスポンスをそのまま呼び出し側へ返す契約と 401 固定文言ビューは維持する。
@@ -200,9 +199,9 @@ auth 3件・export 3件・全体69件を維持する。
   リリース wasm のコンソールへ出さない方針であり、詳細設計のメトリクス方針（機微データ非送出）と整合する。
   あわせてサーバー側の旧プロジェクト名（コメント・起動ログ）を `openIllustration` へ統一し、
   意味の無いマーカーを削除する。いずれもテスト件数（E2E69件ほか）は不変である。
-   `warn_history_update_once` は履歴警告オラクル（economy.spec.ts）維持のため
-   リリース wasm でも固定文言 `HISTORY_UPDATE_WARNING` を1回だけ出力する
-   （`EXPORT_RESULT` の dev-console ゲートとは方針が異なる）。
+  `warn_history_update_once` は履歴警告オラクル（economy.spec.ts）維持のため
+  リリース wasm でも固定文言 `HISTORY_UPDATE_WARNING` を1回だけ出力する
+  （`EXPORT_RESULT` の dev-console ゲートとは方針が異なる）。
 - **エラー文言の言語宣言**: 既存固定文言（`CONTENT_INDEX_*` / `Report failed.` /
   `認証に失敗しました (HTTP 500).` / `Network error updating favorite.` 等）は変更せず、
   英語文言を出す `role=alert` / `role=status` 要素へ `lang="en"` を、
@@ -543,7 +542,6 @@ doctor のテスト数は 53 のままだった（R2-ENV で 54 へ追随）。
 
 - `log_format_invalid_warns_without_disclosing_value`: `LOG_FORMAT` の不正値・非 UTF-8 が
   固定文言警告へ倒り、値・生バイトをエコーしないことを検証する。
-
 - `parse_args_from<I>(items) -> ParseOutcome`: 引数は `Vec<String>` で受け取り、先頭要素を
   プログラム名として読み飛ばす。`[]` は `Run { strict: false }`、`["--strict"]` は
   `Run { strict: true }`、`-h` / `--help` は `Help`、単一の不明引数は
@@ -1343,12 +1341,11 @@ CI では HTML レポート・trace をアップロードしない（追加ゲ�
    配列の完全一致で確認する。お気に入りの POST / DELETE もメソッドとパス
    （`/content/{cid}/favorite`）の完全一致で検証し、過剰な再フェッチや想定外の
    クエリ混入を検出する。
-
 5. 失敗 → 再トグルで旧エラーが消える（`re-toggle after a failure clears the stale favorite-error`）:
    1回目の POST を HTTP 500 で失敗させ、`favorite-error`（`role="alert"`）に
    `Failed to update favorite (HTTP 500).` が表示され、トグルが再活性化して
    `aria-pressed="false"` のままであることを確認する。2回目のトグルを開始すると、
-    レスポンスを保留している間でも `favorite-error` は `toHaveCount(0)` で消える。
+   レスポンスを保留している間でも `favorite-error` は `toHaveCount(0)` で消える。
    このとき POST は `/content/{cid}/favorite` へちょうど2回、`/content` の再取得は
    失敗トグルでは行われず1回のままである。2回目のレスポンス後に `aria-pressed="true"` へ進む。
 6. 401 の固定文言（`401 shows re-login guidance in favorite-error`）: POST が401を返すと、
@@ -1420,14 +1417,12 @@ CI では HTML レポート・trace をアップロードしない（追加ゲ�
    注入したセンチネル `RAW_SERDE_ERROR_SENTINEL_DO_NOT_SHOW` はページ全体で非表示で、
    serde の生エラー（フィールド名・型情報・解析位置）も出ないことを確認する。
    文言は `client/src/lib.rs` の `stats_error_message(StatsFailure::Parse)` の確定値を使う。
-
 7. **未認証401（実サーバー）**: `page.request.get(`${apiBase}/mod/stats/public`)`
    で認証ヘッダなしのリクエストを送り、ステータス 401 を同じ test() 内で確認する。
    `page.request`（APIRequestContext）は `page.route` の対象外のため実サーバーへ届き、
    client の baseURL ではなく `E2E_API_BASE` / `E2E_SERVER_PORT` から解決した
    絶対 URL を使う（real-api.spec.ts と同契約、未設定時はポート 3000）。
    未認証拒否（`AuthClaims` 必須）を E2E でも担保する。
-
 8. 公開集計の解析失敗（既存1件目の追加フェーズ）: `**/mod/stats/public` を200のまま
    `totals` が文字列の不正 JSONへ差し替え、BROWSE → MODERATION で再マウントする。
    `data-testid="public-mod-stats-error"`（`role="alert"`）に固定文言
@@ -1583,7 +1578,6 @@ MODERATION 画面を開いた直後の初回フェッチを差し替える。
 4. `AUDIT-500: /content/{cid}/audit が HTTP 500 のとき監査パネルに role=alert が出ること`:
    監査エンドポイントを500に差し替え、監査パネルの `data-testid="audit-error"` の
    `role="alert"` に `監査ログの取得に失敗しました (HTTP 500).` が表示される。
-
 5. `CONTENT-ERR-404: /content/{cid} が HTTP 404 のとき取得失敗文言を出し改ざん検知と誤表示しないこと`:
    `/content/{cid}` を404で応答させ、本文へセンチネル `SERVER_DETAIL_MUST_NOT_BE_SHOWN` を含める。
    `data-testid="content-load-error"` が `role="alert"` 付きで `Content Load Failed` になり、
@@ -1687,13 +1681,11 @@ body に進捗文言が残らないことを検証する。失敗告知は `repo
    （`role="alert"`）に固定文言 `アップロードの準備に失敗しました。` が表示されることを
    確認する。既存の `data-testid="upload-status"`（`role="status"` / `aria-live="polite"`）の
    検証は維持し、送信ボタンが再活性化して `Processing...` のまま残らないことを確認する。
-
 5. `R2: file-upload label is keyboard operable and price input has bounds`:
    `label[for="file-upload"]` が表示され、`tabindex="0"` を持つことを確認する。
    ラベルへフォーカスして Enter を押すと `filechooser` イベントが発火する。
    価格入力 `#upload-price` は `min="0"` と `max="1000000"` の属性を持ち、
    0〜1000000 の範囲が入力可能であることを検証する（0 は購入不可を表す）。
-
 6. `R2 (price boundary): 送信前ゲートで範囲外を拒否し、0/1000000 を丸めずに送信する`:
    `#upload-price` へ -1 / 1000001 / 0 / 1000000 の順に入力して送信する。
    -1 と 1000001 はクライアントの送信前ゲート（`sign_and_upload` の
@@ -2007,7 +1999,6 @@ Runbookの手動確認手順を継続して併用する。同じトークン契�
 - `doctor --strict` ゲートは `scripts/doctor-ci-env.sh` を source して本番相当のダミー値
   （OIDC 必須7変数・`AUDIT_EXPECT_ROOT`・`BACKUP_GPG_RECIPIENT`・`TZ` 等）を注入する。
   ダミー値は秘密情報を含まず、後続のモック E2E へ漏れないようサブシェルで隔離する。
-
 - バックアップローテーションのケース8（実 gpg の暗号化→復号→バイト一致）は、
   gpg 不在・鍵生成失敗・fingerprint 取得失敗をローカルでは `SKIP case 8: <理由>`
   （PASS と区別する専用出力）として扱う。CI（`CI` 設定時）では同じ条件を
@@ -2058,15 +2049,12 @@ Runbookの手動確認手順を継続して併用する。同じトークン契�
   未知値を黙って chromium へフォールバックせず、`unknown E2E project` で失敗する
   （`ci-e2e.sh` の `select_e2e_projects` と同じ契約）。未指定時はローカル chromium のみ、
   CI 時は 3 プロジェクトを登録する。
-
 - **日時表示のタイムゾーン明示**: `format_local_datetime` は `timeZone: "UTC"` 固定を維持し、
   整形済み文字列へ `" (協定世界時)"` を付与する（ISO 文字列の "T" を残さない既存契約も維持し、ja-JP 利用者が JST と誤認しないように）。
   パース失敗時は元の ISO 文字列をそのまま返す既存契約は維持する。
-
 - SPA ビュー切替時のタブタイトル同期: `document.set_title` が `{label} — OpenIllustration` を設定し、
   search.spec.ts の既存ケース内で UPLOAD 遷移後の `toHaveTitle('UPLOAD — OpenIllustration')` を検証する
   （新規 test() なし・E2E69件維持）。
-
 - **投票一覧の取得失敗と投票ボタン**: `/mod/reports` が失敗（`reports_error` 非空）の間は
   `APPROVE (RESTORE)` / `REJECT (VOTE)` を disabled にし、同期ガードでも受け付けない。
   `moderation.spec.ts` の REPORTS-ERR-01 内へ「成功 → 500 切替 → 再マウント」フェーズを
