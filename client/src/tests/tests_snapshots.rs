@@ -2,7 +2,9 @@
 
 use super::ui_snapshot::{
     ClientSnapshotInput, assert_semantic_snapshot, capture_client_semantic_snapshot,
+    update_snapshots_requested, validate_snapshot_name, yaml_quote,
 };
+use crate::markdown::render_markdown_with_neutralized_count;
 use crate::moderation_helpers::StatsFailure;
 
 #[test]
@@ -116,5 +118,56 @@ fn semantic_snapshot_detects_filter_route_and_xss_neutralization_regressions() {
             && snap_changed.contains("filters_active: true")
             && snap_changed.contains("neutralized_url_count: 1"),
         "route, filter, and XSS neutralization mutations must surface in snapshot:\n{snap_changed}"
+    );
+    let (markdown_html, neutralized_urls) =
+        render_markdown_with_neutralized_count(&with_fav_and_xss.markdown_body);
+    assert_eq!(neutralized_urls, 1);
+    assert!(
+        markdown_html.contains("href=\"#\"") && !markdown_html.contains("javascript:"),
+        "markdown_html must neutralize javascript: URLs to href=\"#\":\n{markdown_html}"
+    );
+}
+
+#[test]
+fn snapshot_update_guard_refuses_ci_environment() {
+    assert!(update_snapshots_requested(Some("1"), true).is_err());
+    assert_eq!(update_snapshots_requested(Some("1"), false), Ok(true));
+    assert_eq!(update_snapshots_requested(None, true), Ok(false));
+    assert_eq!(update_snapshots_requested(Some("0"), false), Ok(false));
+}
+
+#[test]
+fn snapshot_name_validation_accepts_single_component_only() {
+    assert!(validate_snapshot_name("dashboard_filtered_markdown").is_ok());
+    for invalid in [
+        "",
+        ".",
+        "..",
+        "../escape",
+        "nested/name",
+        "trailing/",
+        "/absolute",
+        "nested\\name",
+        "bad\nname",
+    ] {
+        assert!(
+            validate_snapshot_name(invalid).is_err(),
+            "snapshot name {invalid:?} must be rejected"
+        );
+    }
+}
+
+#[test]
+fn yaml_quote_escapes_control_characters() {
+    assert_eq!(yaml_quote("a\nb\rc\td"), "\"a\\nb\\rc\\td\"");
+    assert_eq!(
+        yaml_quote("\u{0000}\u{0007}\u{001b}\u{007f}\u{0085}"),
+        "\"\\u0000\\u0007\\u001b\\u007f\\u0085\""
+    );
+    let quoted = yaml_quote("quote \" slash \\ bell \u{0007} nul \u{0000} newline \n tab \t");
+    assert!(!quoted.chars().any(|c| c.is_control()));
+    assert_eq!(
+        quoted,
+        "\"quote \\\" slash \\\\ bell \\u0007 nul \\u0000 newline \\n tab \\t\""
     );
 }
