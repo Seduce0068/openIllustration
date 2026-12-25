@@ -1422,20 +1422,16 @@ check_cli_group_table(
 "#### CLI-03:",
 Path::new("server/src/bin/verify_backup.rs"),
 );
-let bscript = read_text(&root.join("scripts/test-backup-rotate.sh"));
+let bscript = read_text(&root.join("scripts/test-backup-rotate.rs"));
 let mut bfail = 0usize;
 let mut bsucc = 0usize;
 for line in bscript.lines() {
 let s = trim_start_ws(line);
-if let Some(rest) = s.strip_prefix("expect_failure") {
-if rest.chars().next().map(is_ws).unwrap_or(false) {
+if s.starts_with("ctx.bad(") || s.starts_with("ctx.badr(") || s.starts_with("ctx.badin(") {
 bfail += 1;
 }
-}
-if let Some(rest) = s.strip_prefix("expect_success") {
-if rest.chars().next().map(is_ws).unwrap_or(false) {
+if s.starts_with("ctx.ok(") || s.starts_with("ctx.okr(") || s.starts_with("ctx.okin(") {
 bsucc += 1;
-}
 }
 }
 let btot = bfail + bsucc;
@@ -1760,13 +1756,13 @@ etot, dchecks, migc, dtnames.len()
 fn find_repo_root() -> Option<PathBuf> {
 if let Ok(v) = env::var("REPO_ROOT") {
 let p = PathBuf::from(v);
-if p.join("scripts").join("test-doc-numbers.sh").is_file() {
+if p.join("scripts").join("test-doc-numbers.rs").is_file() {
 return Some(p);
 }
 }
 if let Ok(mut cur) = env::current_dir() {
 loop {
-if cur.join("scripts").join("test-doc-numbers.sh").is_file() {
+if cur.join("scripts").join("test-doc-numbers.rs").is_file() {
 return Some(cur);
 }
 if !cur.pop() {

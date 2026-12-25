@@ -190,7 +190,7 @@ systemd サービスの環境へは反映されない。実注入経路は
 1. 本番相当の環境変数を注入して doctor を実行する。`server.env` は 0600 なので
    読み取り権限（`sudo` 等）が必要。doctor が失敗した場合は再起動せず、
    `server.env` の差し替えを見直す。CI の定型
-   `( source scripts/doctor-ci-env.sh && cargo run -p server --bin doctor
+   `( eval "$(rust-script scripts/doctor-ci-env.rs)" && cargo run -p server --bin doctor
    -- --strict )` は CI 用ダミー設定であり実秘密を source しないため、
    本番相当の検証では CI 用スクリプトではなく `server.env` を注入する。
 

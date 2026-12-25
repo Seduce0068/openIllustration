@@ -92,6 +92,7 @@ jobs:
         mkdir -p "$tool_cache_dir"
         cargo_deny_version="0.20.2"
         betterleaks_version="v1.10.1"
+        rust_script_version="0.36.0"
         # dev-console feature 配下（初期化・EXPORT_RESULT）もコンパイル/テストして未検証経路を残さない。
         cargo clippy -p client --all-targets --all-features -- -D warnings -A clippy::module-inception -D clippy::undocumented_unsafe_blocks
         cargo test -p client --all-features --quiet
@@ -200,7 +201,27 @@ jobs:
         npm audit --audit-level=high
         npm audit --prefix e2e --audit-level=high
         npm audit --prefix client --audit-level=high
-        bash scripts/test-doc-numbers.sh
+        # rust-script のキャッシュ（バージョン＋checksum）。scripts/*.rs 正本実行用。
+        rust_script_bin="${tool_cache_dir}/rust-script-${rust_script_version}"
+        rust_script_sum="${rust_script_bin}.sha256"
+        rust_script_hit=0
+        if [[ -x "$rust_script_bin" && -f "$rust_script_sum" ]] &&
+           (cd "$tool_cache_dir" && sha256sum -c "$(basename "$rust_script_sum")" >/dev/null 2>&1); then
+          rust_script_hit=1
+        fi
+        if ((rust_script_hit == 0)); then
+          cargo install rust-script --version "$rust_script_version" --locked
+          cp "$(command -v rust-script)" "$rust_script_bin"
+          (cd "$tool_cache_dir" && sha256sum "$(basename "$rust_script_bin")" > "$(basename "$rust_script_sum")")
+        fi
+        "$rust_script_bin" --version 2>&1 | grep -qF "$rust_script_version" || {
+          echo "::error::rust-script version mismatch: expected ${rust_script_version}" >&2
+          exit 1
+        }
+        ln -sf "$(basename "$rust_script_bin")" "${tool_cache_dir}/rust-script"
+        export PATH="${tool_cache_dir}:${PATH}"
+        echo "rust-script cache_hit=${rust_script_hit}"
+        rust-script scripts/test-doc-numbers.rs
         # cargo-deny のキャッシュ（バージョン＋checksum）。ミス時は従来の cargo install を維持。
         cargo_deny_bin="${tool_cache_dir}/cargo-deny-${cargo_deny_version}"
         cargo_deny_sum="${cargo_deny_bin}.sha256"
@@ -227,11 +248,10 @@ jobs:
         cargo deny check bans sources
         # シェル静的ゲート（既存行は維持し、以下3行を追加）。対象は glob で明示する。
         # shellcheck / shfmt は共通ワークフローの apt_packages（呼び出し側 ci.yml）で導入する。
-        for f in scripts/*.sh e2e/*.sh; do bash -n "$f"; done
+        for f in e2e/*.sh; do bash -n "$f"; done
         # SC2034 は ci-e2e.sh の nameref 関数のみで関数単位の disable コメントとして除外する。
-        # SC2016 は test-backup-rotate.sh の systemd 契約検証用リテラルのみで行単位除外する。
-        for f in scripts/*.sh e2e/*.sh; do shellcheck "$f"; done
-        shfmt_files="$(shfmt -l scripts/*.sh e2e/*.sh)" || exit 1; if [ -n "$shfmt_files" ]; then echo "shfmt: unformatted: $shfmt_files" >&2; exit 1; fi
+        for f in e2e/*.sh; do shellcheck "$f"; done
+        shfmt_files="$(shfmt -l e2e/*.sh)" || exit 1; if [ -n "$shfmt_files" ]; then echo "shfmt: unformatted: $shfmt_files" >&2; exit 1; fi
         # --- systemd/cron 構文ゲート（ADR-0013 P3） --------------------------
         # deploy の unit/timer を一時ディレクトリへコピーする。OnFailure 先の .example は
         # 拡張子を落とした正式 unit 名で配置し、参照を解決可能にする。
@@ -315,14 +335,14 @@ jobs:
               echo "::error::${cron_src}: referenced executable '${referenced}' not found as '${rel_path}'" >&2
               exit 1
             fi
-          done < <(grep -oE '/opt/openIllustration/[A-Za-z0-9_./-]+\.(sh|py|bin)' "$cron_src" | sort -u || true)
+          done < <(grep -oE '/opt/openIllustration/[A-Za-z0-9_./-]+\.(rs|sh|py|bin)' "$cron_src" | sort -u || true)
         done
         # 本番相当のダミー設定で doctor --strict を実行し、起動前設定診断をゲート化する。
         # ダミー本番値が後続のモック E2E へ漏れないようサブシェルで隔離する。
-        ( source scripts/doctor-ci-env.sh && cargo run -p server --bin doctor --quiet -- --strict )
-        bash scripts/test-backup-rotate.sh
-        bash scripts/test-backup-cron-wrapper.sh
-        bash scripts/test-prepare-distribution.sh
+        ( eval "$(rust-script scripts/doctor-ci-env.rs)" && cargo run -p server --bin doctor --quiet -- --strict )
+        rust-script scripts/test-backup-rotate.rs
+        rust-script scripts/test-backup-cron-wrapper.rs
+        rust-script scripts/test-prepare-distribution.rs
         bash e2e/ci-e2e.sh
 
   lint-gates:

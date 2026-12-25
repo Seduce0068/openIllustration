@@ -223,14 +223,14 @@ fn run() -> Result<i32, String> {
     )
     .map_err(|e| format!("failed to read wrapper source: {e}"))?;
     let env_file = work.join("backup.env");
-    let dummy_rotate = work.join("bin").join("backup-rotate.sh");
+    let dummy_rotate = work.join("bin").join("backup-rotate.rs");
     let wrapper_src_text = source
         .replace(
             "/etc/openillustration/backup.env",
             &env_file.to_string_lossy(),
         )
         .replace(
-            "/opt/openIllustration/scripts/backup-rotate.sh",
+            "/opt/openIllustration/scripts/backup-rotate.rs",
             &dummy_rotate.to_string_lossy(),
         );
     let wrapper_src = work.join("wrapper.rs");

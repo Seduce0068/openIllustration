@@ -24,7 +24,7 @@ status: current
 - 第三者依存にコピーレフトを強制するものはない。コピーレフトは自リポジトリの
   3 クレート（`AGPL-3.0-or-later`）のみである。
 - CI の `cargo deny check licenses` と配布スクリプトの事前検査で検証済み。
-  ライセンス本文・NOTICE・依存一覧の同梱は `scripts/prepare-distribution.sh` で生成する（§5）。
+  ライセンス本文・NOTICE・依存一覧の同梱は `scripts/prepare-distribution.rs` で生成する（§5）。
 - 本監査は 2026-11-18 に再計算した（11/18 の `governor` / `@tailwindcss/cli` などの依存追加を反映）。
   2026-11-17 以前の値は §6 の履歴に記録し、現在値と混同しない。
 
@@ -34,7 +34,7 @@ status: current
 | --- | --- | --- |
 | 457 | 実行時依存（server 342 / client wasm 235）の和集合 | `cargo metadata` の normal edges |
 | 822 | 全依存（build/dev 含む）のライセンス式×クレート行 | `cargo deny list --format json` |
-| 467 | ローカル cargo レジストリから取得できたライセンス本文ファイル数 | `prepare-distribution.sh` の成果物 |
+| 467 | ローカル cargo レジストリから取得できたライセンス本文ファイル数 | `prepare-distribution.rs` の成果物 |
 
 ## 2. 調査方法
 
@@ -58,7 +58,7 @@ cargo tree -p server --edges normal --prefix none --target x86_64-unknown-linux-
 cargo tree -p client --edges normal --prefix none --target wasm32-unknown-unknown | sort -u
 cargo deny check licenses
 cargo deny list --format json | jq -r '.licenses[] | .[0] as $l | .[1][] | [$l, .] | @tsv' | wc -l
-bash scripts/prepare-distribution.sh /tmp/dist-license
+rust-script scripts/prepare-distribution.rs /tmp/dist-license
 ```
 
 SPDX フィールドを持たないクレートは自リポジトリの 3 クレートのみで、
@@ -101,7 +101,7 @@ SPDX フィールドを持たないクレートは自リポジトリの 3 クレ
 
 ## 5. 配布物の同梱
 
-`bash scripts/prepare-distribution.sh <出力ディレクトリ>` で以下を生成する
+`rust-script scripts/prepare-distribution.rs <出力ディレクトリ>` で以下を生成する
 （新規依存なし、`cargo deny` と `cargo metadata` を利用）:
 
 - `LICENSE`: プロジェクトの AGPL-3.0-or-later 本文

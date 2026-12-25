@@ -85,7 +85,7 @@ generated:
 | Chrome 上限固定 | CI の `env_vars` で `MAX_CHROME_MAJOR` を検証済み major（2026-11-28 時点 158）へ固定し、下限（`MIN_CHROME_MAJOR=120`）とともに検証。超過時は fail-closed。ランナーの Chrome 自動更新時にローカル E2E で互換を実証してから追随する。 |
 | build.rs rerun-if-env-changed | `OIL_API_BASE`／`OIL_MOCK_AUTH`／`OIL_CLIENT_METRICS` を監視し、環境変更時の再ビルドを保証。 |
 | real-api 宛先 env 化 | `E2E_SERVER_PORT`／`E2E_API_BASE` を追加し、3000 ハードコードを解消。 |
-| ライセンス本文数照合 | `prepare-distribution.sh` の生成件数を実測し、`DOCUMENT_STATUS` と照合するゲートを追加。 |
+| ライセンス本文数照合 | `prepare-distribution.rs` の生成件数を実測し、`DOCUMENT_STATUS` と照合するゲートを追加。 |
 | CLI-02 群テーブル欠落 | 欠落 3 件を追記し、doc-numbers の群テーブル照合を CLI-02/03 へ拡張。 |
 | 数値 env／RUST_LOG 以外のテスト | verify_trunk_archive 入力検証、step summary 異常系、assert_major_numeric 境界、hash/view ルーティング単体、CLI NULL 列を追加。 |
 

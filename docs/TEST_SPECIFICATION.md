@@ -648,7 +648,7 @@ doctor のテスト数は 53 のままだった（R2-ENV で 54 へ追随）。
 非空で全文字が hex なら警告なし、未設定・非 UTF-8・
 前後空白付き・不正 hex なら固定文言の警告1件を計上する。本番起動ゲートも同ヘルパで同じ固定文言の拒否を返す。
 `production_config_errors` のシグネチャは変更せず、独立ヘルパを `run()` の設定フェーズ（DB 接続前）で `config_errors` へ追加し、本番起動ゲートへ昇格した。
-`backup-rotate.sh` は未設定でも内部整合性チェックのみで動作する従来契約を維持し、
+`backup-rotate.rs` は未設定でも内部整合性チェックのみで動作する従来契約を維持し、
 既定の doctor は警告のみで exit 0、`--strict` のときだけ失敗する。
 
 | テスト | 条件 | 期待結果 |
@@ -683,7 +683,7 @@ doctor のテスト数は 53 のままだった（R2-ENV で 54 へ追随）。
 | 一時ファイル・I/O 境界 | 2 | `temp_files_are_removed_on_drop` / `bounded_regular_file_enforces_size_limit_and_rejects_special_entries` |
 
 群テーブルの合計は 21テスト（9+2+5+3+2）で `verify_audit_export.rs` の実数と一致する。
-`scripts/test-doc-numbers.sh` は CLI-02 / CLI-03 についても群テーブルのテスト名と
+`scripts/test-doc-numbers.rs` は CLI-02 / CLI-03 についても群テーブルのテスト名と
 `#[test]` / `#[tokio::test]` 付き fn 名を双方向に照合する（ADR-0013 P3）。
 HT/DB トークン関連の3件（`help_text_does_not_advertise_database_token` /
 `database_token_argument_is_rejected_without_leaking_value` /
@@ -722,7 +722,7 @@ HT/DB トークン関連の3件（`help_text_does_not_advertise_database_token` 
 ### 運用 bin のテスト数一覧（全7 bin）
 
 CLI-01〜03 に加え、`server/src/bin/` 配下の全 bin について実装済みテスト数を
-`scripts/test-doc-numbers.sh` の bin 数照合で検証する。現在値は次のとおり。
+`scripts/test-doc-numbers.rs` の bin 数照合で検証する。現在値は次のとおり。
 
 | bin | テスト数 | 主な検証内容 |
 | --- | --- | --- |
@@ -767,11 +767,11 @@ loopback 拒否を既存 `test_production_config_fail_closed` と doctor の
 
 本節の各 bin テスト数（`verify_audit_log` 14件を含む）は今回の監査対応でも不変である。
 `AUDIT_EXPECT_ROOT` の更新ライフサイクルと配布物生成の回帰はシェル側で担保する。
-`scripts/test-backup-rotate.sh` には既存 AUDIT_EXPECT_ROOT ケース内へ、計算 root の
+`scripts/test-backup-rotate.rs` には既存 AUDIT_EXPECT_ROOT ケース内へ、計算 root の
 `.audit-root` 世代保存（成果物と同一 stamp・0600・内容一致・stdout/stderr 非エコー）の
 オラクルを追加した（新規 `expect_*` 呼び出しなし、`expect_failure` 31件 /
 `expect_success` 15件を維持）。
-`scripts/test-prepare-distribution.sh` には `..` 成分拒否・`repo_root`／祖先置換拒否・
+`scripts/test-prepare-distribution.rs` には `..` 成分拒否・`repo_root`／祖先置換拒否・
 `jq` / `cargo` 未検出 fail-closed・`INT` / `TERM` → rollback・旧成果物削除失敗時の
 published rollback の5ケースを追加した。実 `repo_root` を壊さないため
 スクリプトと `LICENSE` は work 配下のコピーで実行する。
@@ -780,7 +780,7 @@ published rollback の5ケースを追加した。実 `repo_root` を壊さな�
 [BACKUP_RESTORE_RUNBOOK.md](BACKUP_RESTORE_RUNBOOK.md) の「リストア（復旧訓練）」に従い、
 `gpg --decrypt` の復号先を `RESTORED_DB` に統一し、`verify_backup` 成功を前提として
 `restore_db --backup "$RESTORED_DB"` を実行する。cron 版は
-`deploy/openillustration-backup.cron` のジョブ行が `backup-cron-wrapper.sh` のみを実行するため、
+`deploy/openillustration-backup.cron` のジョブ行が `backup-cron-wrapper.rs` のみを実行するため、
 常時稼働環境では `instance.lock` で拒否される。root 側スケジューラで
 stop→wrapper→start を併設してから有効化し、配置後に手動1回実行して成功ログを確認する。
 本節の各 bin テスト数は変更しない。
@@ -1805,7 +1805,7 @@ last_success_timestamp）について、公開形式と実際の進捗を下記�
   プロパティを確認する。
 - `jxl_channel_conversion`（`client/src/jxl.rs`）: チャンネル数別 RGBA 変換の境界を確認する。
 
-`test-doc-numbers.sh` のクライアント走査は `client/src/**/*.rs` の `#[cfg(test)] mod` を
+`test-doc-numbers.rs` のクライアント走査は `client/src/**/*.rs` の `#[cfg(test)] mod` を
 対象とし、上記テスト名が実コードに存在することを照合する。
 
 #### E2E シナリオ（MET-01 / NEUT-URL-02 / NEUT-URL-03）
@@ -1900,11 +1900,11 @@ Runbookの手動確認手順を継続して併用する。同じトークン契�
 `AUDIT_EXPECT_ROOT` の更新ライフサイクルは Runbook の段階ロールアウト／リストア手順で
 規定する（[BACKUP_RESTORE_RUNBOOK.md](BACKUP_RESTORE_RUNBOOK.md)）。監査ログ更新のたびに
 `verify_audit_log` の計算 root（`audit_chain_digest:` 行の `root=<hex>`）を再取得し、
-`backup-rotate.sh` が成果物と同じ stamp の `.audit-root`（0600）として世代保存する
+`backup-rotate.rs` が成果物と同じ stamp の `.audit-root`（0600）として世代保存する
 （root 値は stdout / stderr / ALERT へエコーしない）。次回期待値への昇格は運用者の
 明示承認を要する手作業で自動上書きしない。リストアでは復元対象世代に紐付いた root を
 `--expect-root` に渡す。`verify_audit_log` の bin テスト14件は不変で、新規オラクルは
-`scripts/test-backup-rotate.sh` の既存ケース内に追加し呼び出し件数を維持する。
+`scripts/test-backup-rotate.rs` の既存ケース内に追加し呼び出し件数を維持する。
 
 ## 5. リリース証跡
 
@@ -1913,7 +1913,7 @@ Runbookの手動確認手順を継続して併用する。同じトークン契�
 ## 6. クライアント単体テスト（一覧表）
 
 対象は client/src 配下の `#[cfg(test)] mod` の `#[test] fn`（lib.rs と jxl.rs を含む）。
-本表の名前は `test_` 接頭辞を持たない。scripts/test-doc-numbers.sh は下表の
+本表の名前は `test_` 接頭辞を持たない。scripts/test-doc-numbers.rs は下表の
 バッククォート名を抽出し、実コードの `#[test] fn` 名と doc→code の一方向で照合する
 （実コード側の全テストを表へ載せることは要求しない）。
 
@@ -2004,7 +2004,7 @@ Runbookの手動確認手順を継続して併用する。同じトークン契�
 
 ## CI 前提条件の検証契約（数値不変）
 
-- `doctor --strict` ゲートは `scripts/doctor-ci-env.sh` を source して本番相当のダミー値
+- `doctor --strict` ゲートは `scripts/doctor-ci-env.rs` の出力を `eval` して本番相当のダミー値
   （OIDC 必須7変数・`AUDIT_EXPECT_ROOT`・`BACKUP_GPG_RECIPIENT`・`TZ` 等）を注入する。
   ダミー値は秘密情報を含まず、後続のモック E2E へ漏れないようサブシェルで隔離する。
 

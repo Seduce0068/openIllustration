@@ -49,7 +49,7 @@ status: current
     [TEST_SPECIFICATION.md](TEST_SPECIFICATION.md)）。実 CLI で23 check(s) を確認。
   - [対応済み] `doctor` の `AUDIT_EXPECT_ROOT` 設定診断: 本番相当（mock 無効）で未設定・
     空白のみ・不正 hex なら `audit_expect_root` カテゴリに固定文言の警告（値は非エコー）。
-    共有の `production_config_errors` と `backup-rotate.sh` の未設定時契約は変更せず、
+    共有の `production_config_errors` と `backup-rotate.rs` の未設定時契約は変更せず、
     既定は警告のみ、`--strict` のときだけ失敗（CLI-01 / CFG-01、
     [OPERATIONAL_POLICY.md](OPERATIONAL_POLICY.md)）。
   - [対応済み] `verify_audit_export` に `--expect-root HEX`（任意）を追加。
@@ -202,7 +202,7 @@ status: current
 | DEC-06 クロスプラットフォーム | 対応OS/端末/最小バージョン、JXL/JPKI/ウォレット実機試験範囲、安全なフォールバック（ブラウザ一覧は決定済み） | 一部決定（[DOCUMENT_STATUS.md](DOCUMENT_STATUS.md), [TEST_SPECIFICATION.md](TEST_SPECIFICATION.md)） | 対応マトリクスと受入基準の定義 |
 | DEC-07 性能・費用 | 初期表示/API/転送量/Wasmサイズ/運用費/手数料の測定条件と受入値（SLO） | 未決定（[DOCUMENT_STATUS.md](DOCUMENT_STATUS.md), [DETAILED_DESIGN.md](DETAILED_DESIGN.md)） | 計測条件・閾値の合意と計測 |
 | DEC-08 本番ネットワーク・運用 | ホスティング、TLS、プロキシ、CORS、本番オリジン、IPポリシー、復旧手順、鍵ローテーション | 未決定/未整備（[DOCUMENT_STATUS.md](DOCUMENT_STATUS.md), [OPERATIONAL_POLICY.md](OPERATIONAL_POLICY.md)） | 本番構成・責任分界・Runbook整備 |
-| DEC-09 OSSライセンス運用 | 配布チャネル確定時の同梱手順 | `AGPL-3.0-or-later` 宣言・依存棚卸し・`cargo-deny` 検査・`scripts/prepare-distribution.sh`（事前ライセンス検査＋LICENSE/NOTICE/依存一覧/本文467件を生成）は実装済み（[DEPENDENCY_LICENSES.md](DEPENDENCY_LICENSES.md)） | 配布形態（バイナリ/コンテナ/ソース）の確定とリリースプロセスへの組込み、AGPL ソース提供手段の決定 |
+| DEC-09 OSSライセンス運用 | 配布チャネル確定時の同梱手順 | `AGPL-3.0-or-later` 宣言・依存棚卸し・`cargo-deny` 検査・`scripts/prepare-distribution.rs`（事前ライセンス検査＋LICENSE/NOTICE/依存一覧/本文467件を生成）は実装済み（[DEPENDENCY_LICENSES.md](DEPENDENCY_LICENSES.md)） | 配布形態（バイナリ/コンテナ/ソース）の確定とリリースプロセスへの組込み、AGPL ソース提供手段の決定 |
 
 ## 3. 実装可能な残作業（優先度の目安つき）
 
@@ -488,7 +488,7 @@ status: current
   [BACKUP_RESTORE_RUNBOOK.md](BACKUP_RESTORE_RUNBOOK.md) に手順化。
 - [対応済み] リストア CLI: `restore_db` が整合性検証・WAL ガード・上書き拒否・安全コピー・原子的置換・置換後再検証を実施（
   [BACKUP_RESTORE_RUNBOOK.md](BACKUP_RESTORE_RUNBOOK.md)）。
-- [対応済み] バックアップの自動ローテーション: `scripts/backup-rotate.sh` が取得・検証・保持期間（既定30日）超過分の削除を実施。直近 `MIN_KEEP`（既定3）件は保護。静的検証と実 DB
+- [対応済み] バックアップの自動ローテーション: `scripts/backup-rotate.rs` が取得・検証・保持期間（既定30日）超過分の削除を実施。直近 `MIN_KEEP`（既定3）件は保護。静的検証と実 DB
   で動作確認（[BACKUP_RESTORE_RUNBOOK.md](BACKUP_RESTORE_RUNBOOK.md)）。
 - [対応済み] `verify_backup` に `PRAGMA integrity_check` を追加（旧実装はテーブル/マイグレーション数のみで破損を見逃す）。実 DB で破損ページを持つバックアップが拒否されることを確認。
 - [対応済み] `verify_backup` のargv契約とサイドカー fail-closed を明文化:
@@ -498,11 +498,11 @@ status: current
   `server/src/bin/verify_backup.rs` に21テストを追加（CLI-03、
   [BACKUP_RESTORE_RUNBOOK.md](BACKUP_RESTORE_RUNBOOK.md)）。
 - [対応済み] `backup_db` の取得後検証に `_migrations` 台帳チェックを追加（旧実装はコメントで保証を謳いながら未検証）。`backup_ok ... migrations=9` を実出力で確認。
-- [対応済み] スケジューラ設定例: `deploy/openillustration-backup.{service,timer,cron}` を追加。`backup-rotate.sh` は `BIN_DIR`
+- [対応済み] スケジューラ設定例: `deploy/openillustration-backup.{service,timer,cron}` を追加。`backup-rotate.rs` は `BIN_DIR`
   のビルド済みバイナリを優先し、実リリースバイナリで取得・検証・ローテーションを確認（[BACKUP_RESTORE_RUNBOOK.md](BACKUP_RESTORE_RUNBOOK.md)）。
 - [対応済み] バックアップ環境ファイルのデプロイ反映: fail-closed 化により既存の systemd/cron サンプルが
   即失敗する問題を修正。`EnvironmentFile=-/etc/openillustration/backup.env` と cron 用
-  `backup-cron-wrapper.sh`（600 権限・fail-closed）を追加し Runbook へ準備手順を記載。
+  `backup-cron-wrapper.rs`（600 権限・fail-closed）を追加し Runbook へ準備手順を記載。
 - [対応済み] バックアップ暗号化の fail-closed: `BACKUP_GPG_RECIPIENT` 未設定時に平文作成を拒否（ローカル開発は `ALLOW_UNENCRYPTED_BACKUP=1` で明示オプトアウト、オフサイト保存時は不可）。シェル回帰テスト10件で確認。
 - [対応済み] バックアップ暗号化: `BACKUP_GPG_RECIPIENT` 設定時に GPG 暗号化（gpg 不在時は fail-closed）、平文は検証・暗号化成功後に削除。復号→verify_backup まで実確認（
   [BACKUP_RESTORE_RUNBOOK.md](BACKUP_RESTORE_RUNBOOK.md)）。
@@ -510,7 +510,7 @@ status: current
   [BACKUP_RESTORE_RUNBOOK.md](BACKUP_RESTORE_RUNBOOK.md)）。
 - [対応済み] バックアップ失敗通知: `ALERT_CMD`（実行ファイルのパス）を `<メッセージ>` 1引数で呼び出し。成功時無通知、通知失敗は元の終了コードを維持、不正パスは fail-closed。実3ケース確認（
   [BACKUP_RESTORE_RUNBOOK.md](BACKUP_RESTORE_RUNBOOK.md)）。
-- [対応済み] `scripts/test-backup-rotate.sh` を追加し、backup-rotate の設定分岐（`expect_failure` 36件＋
+- [対応済み] `scripts/test-backup-rotate.rs` を追加し、backup-rotate の設定分岐（`expect_failure` 36件＋
   `expect_success` 16件、計52件の `expect_*` 呼び出し）をダミーコマンドで自動検証（外部サービス不要）。
   上限 RETENTION_DAYS=20000 で古い世代が実際に prune される境界テストを含む。4fb80e0 で追加した
   `AUDIT_EXPECT_ROOT` 不一致 fail-closed オラクル（不一致 root 値は非エコー・警告は固定文言）も含む。
@@ -588,9 +588,9 @@ status: current
   2026-11-28 に deny.toml へ復帰。CI で `cargo deny check advisories` を
   通過させつつ四半期/更新時に再評価。chrono は jiff/time への移行を計画
   （[SECURITY_ADVISORIES.md](SECURITY_ADVISORIES.md), [deny.toml](../deny.toml)）。
-- [対応済み] 配布物のライセンス同梱: `scripts/prepare-distribution.sh` が LICENSE・NOTICE・依存一覧・依存ライセンス本文（2026-11-18 実測: 467件、TSV 822行）を生成（
+- [対応済み] 配布物のライセンス同梱: `scripts/prepare-distribution.rs` が LICENSE・NOTICE・依存一覧・依存ライセンス本文（2026-11-18 実測: 467件、TSV 822行）を生成（
   [DEPENDENCY_LICENSES.md](DEPENDENCY_LICENSES.md)）。
-- [対応済み] 配布時のライセンス再監査: `scripts/prepare-distribution.sh` が `cargo deny check licenses` を事前実行し、不整合なら成果物を生成しない。NOTICE
+- [対応済み] 配布時のライセンス再監査: `scripts/prepare-distribution.rs` が `cargo deny check licenses` を事前実行し、不整合なら成果物を生成しない。NOTICE
   に生成時刻とエントリ数を記録（[DEPENDENCY_LICENSES.md](DEPENDENCY_LICENSES.md)）。
 - [対応済み] ライセンス監査ドキュメントの数字を定義別に整理（2026-11-18 再計算）: 実行時和集合 457 / `cargo deny list` 全行 822 / 取得ライセンス本文 467。旧スナップショットは明示して現在値と混同しないようにした（
   [DEPENDENCY_LICENSES.md](DEPENDENCY_LICENSES.md)）。

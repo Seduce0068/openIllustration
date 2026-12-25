@@ -710,11 +710,11 @@ INSERT を同じトランザクションでコミットする。この原子的�
   `network::ipv4_permitted` は per-request 読込のため、受理値外は `None`→`false`（IPv4 不許可）とし、
   起動時警告と doctor 警告の二段構えとする。いずれも設定値は出力せず有無のみを警告する。
 - `audit_expect_root` は本番相当（`ALLOW_MOCK_AUTH` 無効）の `AUDIT_EXPECT_ROOT` を診断する。
-  `backup-rotate.sh` と同じく `lookup` の生値へ共有の `is_hex_merkle_root` を適用し
+  `backup-rotate.rs` と同じく `lookup` の生値へ共有の `is_hex_merkle_root` を適用し
   （trim しない、64 桁固定の hex Merkle root・大小文字混在可・前後空白不可）、
   64 桁の hex なら警告なし、未設定・空白のみ・前後空白付き・不正 hex なら
   固定文言の警告1件を計上する。値はエコーしない。64 桁固定は ADR-0013 P2 で決定済み。
-  共有の `production_config_errors` は変更せず、`backup-rotate.sh` が未設定時に内部整合性
+  共有の `production_config_errors` は変更せず、`backup-rotate.rs` が未設定時に内部整合性
   チェックのみで動作する既存契約も維持する。既定は警告のみで exit 0、`--strict` のときだけ失敗する。
 
 ### verify_audit_export（`server/src/bin/verify_audit_export.rs`）
