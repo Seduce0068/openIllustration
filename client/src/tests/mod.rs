@@ -54,3 +54,8 @@ fn anchor_fragments(html: &str) -> Vec<String> {
         })
         .collect()
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+mod tests_snapshots;
+#[cfg(not(target_arch = "wasm32"))]
+mod ui_snapshot;

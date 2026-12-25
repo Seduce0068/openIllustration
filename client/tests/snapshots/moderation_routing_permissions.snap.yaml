@@ -1,0 +1,23 @@
+routing:
+  hash: "#moderation"
+  known_view_hash: true
+  resolved_view: "moderation"
+feed:
+  query_string: ""
+  filters_active: false
+  empty_state: "承認済みコンテンツはありません。"
+  card_link_query: "?cid=bafybeiexample02"
+  report_prefill_query: "?report_cid=bafybeiexample02"
+content_card:
+  aria_label: "Draft Study"
+  meta_html: "<h3 class=\"text-sm font-bold tracking-wide text-white break-words\">Draft Study</h3>\n"
+  neutralized_url_count: 0
+  markdown_html: "<h1 id=\"draft\">Draft</h1>\n<p>Plain body.</p>\n"
+  toc_html: "<a class=\"block py-1 text-[10px] text-gray-400 hover:text-green-500 truncate\" style=\"padding-left:0em\" href=\"#draft\">Draft</a>\n"
+moderation:
+  report_validation: "err:対象 CID を入力してください。"
+  report_byte_error: null
+  vote_error: "Network error submitting vote."
+  reports_error: "投票一覧の取得に失敗しました (HTTP 401)."
+  stats_error: "集計の解析に失敗しました。"
+  public_stats_stale: true
