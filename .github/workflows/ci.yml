@@ -30,7 +30,7 @@ permissions:
 
 jobs:
   gates:
-    uses: Seduce0068/workflows/.github/workflows/rust-gates.yml@53f48f1dd3d6a3fc524966a389fc640fe9fd515d # v1
+    uses: Seduce0068/workflows/.github/workflows/rust-gates.yml@1f414990afb6a3fdc2c790806e87bce5770d1dc2 # v1
     with:
       warn_rs_bytes: 45000
       max_rs_bytes: 49999
@@ -344,9 +344,3 @@ jobs:
         rust-script scripts/test-backup-cron-wrapper.rs
         rust-script scripts/test-prepare-distribution.rs
         bash e2e/ci-e2e.sh
-
-  lint-gates:
-    if: github.event_name == 'pull_request'
-    uses: Seduce0068/workflows/.github/workflows/lint-gates.yml@53f48f1dd3d6a3fc524966a389fc640fe9fd515d # v1
-    with:
-      mode: diff
