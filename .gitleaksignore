@@ -1,0 +1,16 @@
+# Synthetic credential-shaped fixtures in tests/docs (redaction test vectors, not real secrets).
+# Baseline for pre-existing history findings surfaced when enabling secret-gates.
+0e3696bf4da8418ecdb2421028b05e5920a0f25a:docs/todo-memo-archive.md:generic-credential-uri:2017
+56bda428e0215e684d25578cfa04515da215302a:server/src/tests/oidc_config.rs:generic-credential-uri:474
+56bda428e0215e684d25578cfa04515da215302a:server/src/tests/oidc_config.rs:generic-credential-uri:475
+56bda428e0215e684d25578cfa04515da215302a:server/src/tests/oidc_config.rs:generic-credential-uri:477
+56bda428e0215e684d25578cfa04515da215302a:server/src/tests/config_startup.rs:generic-credential-uri:628
+56bda428e0215e684d25578cfa04515da215302a:server/src/tests/config_startup.rs:generic-credential-uri:635
+56bda428e0215e684d25578cfa04515da215302a:server/src/tests/config_startup.rs:generic-credential-uri:639
+bb9de222e81d3aac2f0a4d4d00009dfc6394ff0a:server/src/tests.rs:generic-credential-uri:19533
+bb9de222e81d3aac2f0a4d4d00009dfc6394ff0a:server/src/tests.rs:generic-credential-uri:19534
+bb9de222e81d3aac2f0a4d4d00009dfc6394ff0a:server/src/tests.rs:generic-credential-uri:19536
+ebf9ebcbb1c89102727ea0b373cbce4cf4f2f5c6:todo.md:generic-credential-uri:575
+bb5fe1cf10dcf2e2f4c08f58897d4adf2aaf0925:server/src/tests.rs:generic-credential-uri:2307
+bb5fe1cf10dcf2e2f4c08f58897d4adf2aaf0925:server/src/tests.rs:generic-credential-uri:2314
+bb5fe1cf10dcf2e2f4c08f58897d4adf2aaf0925:server/src/tests.rs:generic-credential-uri:2318
