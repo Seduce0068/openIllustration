@@ -4,6 +4,7 @@
 use std::env;
 use std::fs;
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -23,15 +24,45 @@ fn next_suffix() -> u64 {
 
 fn is_executable_file(path: &Path) -> bool {
     fs::metadata(path)
-        .map(|m| m.is_file() && (m.permissions().mode() & 0o111) != 0)
+        .map(|m| {
+            if !m.is_file() {
+                return false;
+            }
+            #[cfg(unix)]
+            {
+                (m.permissions().mode() & 0o111) != 0
+            }
+            #[cfg(not(unix))]
+            {
+                true
+            }
+        })
         .unwrap_or(false)
 }
 
 fn command_exists(name: &str) -> bool {
-    let path = env::var("PATH").unwrap_or_default();
-    path.split(':')
-        .filter(|d| !d.is_empty())
-        .any(|d| is_executable_file(&Path::new(d).join(name)))
+    let Some(path) = env::var_os("PATH") else {
+        return false;
+    };
+    for dir in env::split_paths(&path) {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        if is_executable_file(&dir.join(name)) {
+            return true;
+        }
+        #[cfg(windows)]
+        {
+            let pathext = env::var("PATHEXT")
+                .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string());
+            for ext in pathext.split(';').filter(|e| !e.is_empty()) {
+                if is_executable_file(&dir.join(format!("{name}{ext}"))) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 fn canonical_or_abs(p: &Path) -> PathBuf {
@@ -203,6 +234,7 @@ fn make_work_dir(out_dir: &str) -> Result<PathBuf, i32> {
         let p = PathBuf::from(format!("{}.tmp.{}", out_dir, suffix));
         match fs::create_dir(&p) {
             Ok(()) => {
+                #[cfg(unix)]
                 let _ = fs::set_permissions(&p, fs::Permissions::from_mode(0o700));
                 return Ok(p);
             }
@@ -232,16 +264,23 @@ fn make_stash_name(out_dir: &str) -> PathBuf {
 }
 
 fn set_tree_permissions(path: &Path) -> Result<(), i32> {
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).map_err(|_| 1)?;
-    let entries = fs::read_dir(path).map_err(|_| 1)?;
-    for entry in entries.flatten() {
-        let p = entry.path();
-        let meta = fs::metadata(&p).map_err(|_| 1)?;
-        if meta.is_dir() {
-            set_tree_permissions(&p)?;
-        } else if meta.is_file() {
-            fs::set_permissions(&p, fs::Permissions::from_mode(0o644)).map_err(|_| 1)?;
+    #[cfg(unix)]
+    {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).map_err(|_| 1)?;
+        let entries = fs::read_dir(path).map_err(|_| 1)?;
+        for entry in entries.flatten() {
+            let p = entry.path();
+            let meta = fs::metadata(&p).map_err(|_| 1)?;
+            if meta.is_dir() {
+                set_tree_permissions(&p)?;
+            } else if meta.is_file() {
+                fs::set_permissions(&p, fs::Permissions::from_mode(0o644)).map_err(|_| 1)?;
+            }
         }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
     }
     Ok(())
 }
